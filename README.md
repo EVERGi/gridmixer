@@ -39,37 +39,12 @@ Then create the environment below.
 
 The house MPC can also be solved with the open-source HiGHS solver (`highspy`, in `environment.yml`): pass `--solver highs` to `experiments/fleet_baseline.py` and `experiments/fleet_preflight.py`, or `solver="highs"` to `fleet_harness.mpc_runner.run_one_house_mpc`. On 20 houses (full year 2023, compared with Gurobi house by house), the total opex differs by 0.009 % and each house by at most 0.28 %. HiGHS is slower, though: about 6× more wall time in total, and from 1.3× for houses without heat-pump decisions up to 11× for the hardest house. A house-year took 2.5 h on average and up to **20.7 h** (house 309) on one CÉCI Lyra core, against 23 min and 1.9 h with Gurobi. Set job time limits accordingly.
 
-## Environment setup
+## Installation
 
-The environment is frozen in `environment.yml` (conda + pip, Python 3.13). To rebuild it from the repo root:
-
-```bash
-conda env create -f environment.yml
-conda activate belgian_dwellings
-pip install --no-build-isolation --no-deps should_belgians_install_advanced_ems_paper/ \
-    should_belgians_install_advanced_ems_paper/submodules/treec/ \
-    should_belgians_install_advanced_ems_paper/submodules/energy-system-simulation/
-pip install -e .
-```
-
-The last two lines install the local packages (`belgian_dwellings`, `treec`, `simugrid`, and this repo's `fleet_harness`/`price_signals`), which are not on PyPI. EnergyPlus 24.1.0 and the Gurobi licence are set up as described in `should_belgians_install_advanced_ems_paper/README.md`.
-
-### Keeping `environment.yml` up to date
-
-Re-export the environment every time you **install, upgrade or remove a package**, whether with conda or pip. Editing your own code (`fleet_harness/`, `price_signals/`, the paper repo) does not need a re-export.
-
-One-time setup: add this alias to `~/.zshrc`, then run `source ~/.zshrc`:
+The dependencies are listed in `pyproject.toml` (Python 3.13). From the repo root, with [uv](https://docs.astral.sh/uv/):
 
 ```bash
-alias freeze-env='conda env export -n belgian_dwellings --no-builds | sed -E "/^\s*- (belgian-dwellings|fleet-harness|simugrid|treec)==/d; /^prefix:/d" > environment.yml'
+uv sync
 ```
 
-Each time:
-
-1. From the **repo root** (not inside `should_belgians_install_advanced_ems_paper/`), run `freeze-env`.
-2. Check the change with `git diff environment.yml`.
-3. Commit `environment.yml`.
-
-The alias does the same as a plain `conda env export`, but also strips the lines that would break a rebuild:
-- the local packages `belgian-dwellings`, `fleet-harness`, `simugrid` and `treec` (not on PyPI; installed from source above);
-- the machine-specific `prefix:` line.
+This also installs `pytest` for the tests. With pip instead, in a Python 3.13 environment: `pip install -e . pytest`.
