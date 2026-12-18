@@ -6,7 +6,7 @@ The model was written by [Elie](https://github.com/eliejoefarah) for his master'
 
 ## Installation
 
-Python 3.13. From the repository root, with [uv](https://docs.astral.sh/uv/):
+Python 3.11 to 3.14. From the repository root, with [uv](https://docs.astral.sh/uv/):
 
 ```bash
 uv sync
