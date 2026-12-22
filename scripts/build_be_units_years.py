@@ -13,7 +13,8 @@ The yearly columns, as for 2022 and 2023 (S1, S20 of be_units_sources.csv):
   the registry has no value (not verified, or the year not yet published).
 
 A year whose file stops before 31 December gets no column: the model reads the units of such a
-year from the ENTSO-E files (units.load_units). Download the year again once it is over.
+year from the ENTSO-E files (units.load_units). Once the year is over, download it again and run
+this script; run it again in the following April, when the EU publishes the emissions.
 
 in_market_from is the first hour with output of a unit that had no output in the years before:
 from then on the model may run it (dispatch_model.available_capacity). The unfinished year
