@@ -12,7 +12,9 @@ Decisions (temp_phase3_log.md 5.68-5.81):
              - up to 7 Dec 2022: Gasradar TTF + EEX ZTP-TTF last-price spread by delivery
                day (Energy Map file); 20 Jan-28 Feb 2022 monthly spread from Elexys;
                forward fill of at most 3 days;
-             - 8 Dec 2022 - 23 Jan 2023: archived official EEX EGSI ZTP (Wayback);
+             - 8 Dec 2022 - 23 Jan 2023: archived official EEX EGSI ZTP (Wayback), or,
+               without that file, its stand-in rebuilt from the Energy Map file
+               (rebuild_egsi_day);
              - from 24 Jan 2023: EEX ZTP end_of_day_index, trading day -> delivery day.
   GCV -> NCV: x 1/0.9 on the price (IEA: NCV = 0.9 x GCV for natural gas; PyPSA-Eur
   GAS_NCV_PER_GCV = 0.9), because efficiencies (DIW) and fuel factors (IPCC) are NCV-based.
@@ -70,6 +72,8 @@ IPCC_T_CO2_PER_MWH = {           # IPCC 2006 Vol. 2 Ch. 2 Table 2.2, kg/TJ NCV x
 ZTP_SWITCH = pd.Timestamp("2022-12-12")   # Energy Map date convention changes here (5.73)
 ZTP_GAP = (pd.Timestamp("2022-01-20"), pd.Timestamp("2022-02-28"))
 ZTP_WAYBACK = (pd.Timestamp("2022-12-08"), pd.Timestamp("2023-01-23"))
+EGSI_WAYBACK = GAS / "eex_egsi_day_45days_wayback_20230123.csv"
+EGSI_REBUILT = GAS / "eex_egsi_day_rebuilt_from_energymap.csv"   # stand-in for EGSI_WAYBACK
 DA, WE = "день наперед", "вихідні"       # Energy Map commodity_type: day-ahead, weekend
 
 
@@ -237,6 +241,19 @@ def elexys_monthly(path: Path = GAS / "elexys_eex_ztp_gas_spot.html") -> pd.Seri
     return s.sort_index()
 
 
+def read_energymap(path: Path | None = None) -> pd.DataFrame:
+    """The ZTP and TTF rows of the Energy Map EEX file (default: the newest one)."""
+    if path is None:
+        files = sorted(RAW.glob("energymap_eex_gas_hub_spot_*.csv"))
+        if len(files) == 0:
+            raise FileNotFoundError("no data/raw/energymap_eex_gas_hub_spot_*.csv: "
+                                    "run scripts/download_carbon_and_energymap.py --energymap")
+        path = files[-1]
+    em = pd.read_csv(path)
+    em["date"] = pd.to_datetime(em["date"])
+    return em[em.hub_name.isin(["ZTP", "TTF"])]
+
+
 def _ztp_spread_by_delivery(em: pd.DataFrame) -> pd.Series:
     """ZTP-TTF last-price spread per delivery day from the Energy Map EEX file (5.73):
     before 12 Dec 2022 the date is the delivery day; from then on it is the trading day
@@ -275,16 +292,48 @@ def _ztp_eod_by_delivery(em: pd.DataFrame) -> pd.Series:
     return pd.DataFrame(rows, columns=["d", "v"]).groupby("d")["v"].mean()
 
 
+def rebuild_egsi_day(em: pd.DataFrame, ttf: pd.Series) -> pd.DataFrame:
+    """Stand-in for the archived EGSI Day file (EGSI_WAYBACK): the ZTP price of each delivery
+    day of ZTP_WAYBACK, with its columns (Delivery Day, Hub, Value) plus Source.
+
+    A day takes the EEX ZTP end_of_day_index (= EGSI ZTP) when the Energy Map file has one
+    ("eex_eod_index"); otherwise the TTF index plus the ZTP-TTF last-price spread,
+    interpolated in time between the nearest delivery days that have a spread
+    ("ttf_plus_interpolated_spread").
+
+    Error of the second rule, tested by hiding 4 days in a row that have the index: median
+    0.4 EUR/MWh and 95th percentile 14 on 24 Jan 2023 - 2025 (0.8 and 14 when the price itself
+    is interpolated); median 3.8 on 13 Dec 2022 - 23 Jan 2023, the nearest days (2.6 when the
+    price itself is interpolated)."""
+    days = pd.date_range(ZTP_WAYBACK[0], ZTP_WAYBACK[1], freq="D")
+    eod = _ztp_eod_by_delivery(em).reindex(days)
+    margin = pd.Timedelta(days=14)
+    around = pd.date_range(ZTP_WAYBACK[0] - margin, ZTP_WAYBACK[1] + margin, freq="D")
+    spread_around = _ztp_spread_by_delivery(em).reindex(around)
+    spread = spread_around.interpolate(method="time", limit_area="inside").reindex(days)
+    ttf = ttf.reindex(days)
+    rows = []
+    for day in days:
+        if pd.notna(eod[day]):
+            value = eod[day]
+            source = "eex_eod_index"
+        else:
+            value = ttf[day] + spread[day]
+            source = "ttf_plus_interpolated_spread"
+        if pd.isna(value):
+            raise ValueError(f"no ZTP price can be rebuilt for {day:%d %b %Y}")
+        rows.append({"Delivery Day": f"{day:%Y-%m-%d}", "Hub": "ZTP",
+                     "Value": round(float(value), 3), "Source": source})
+    return pd.DataFrame(rows)
+
+
 def gas_ztp(start: str, end: str,
             energymap: Path | None = None,
-            wayback: Path = GAS / "eex_egsi_day_45days_wayback_20230123.csv") -> tuple[pd.Series, pd.Series]:
+            wayback: Path = EGSI_WAYBACK) -> tuple[pd.Series, pd.Series]:
     """BE gas price (EUR/MWh GCV) per delivery day start..end, and the source of each day
-    ("reconstruction", "elexys_gap_fill", "ffill", "egsi_wayback", "eex_eod_index")."""
-    if energymap is None:
-        energymap = sorted(RAW.glob("energymap_eex_gas_hub_spot_*.csv"))[-1]
-    em = pd.read_csv(energymap)
-    em["date"] = pd.to_datetime(em["date"])
-    em = em[em.hub_name.isin(["ZTP", "TTF"])]
+    ("reconstruction", "elexys_gap_fill", "ffill", "egsi_wayback", "eex_eod_index", and
+    "ttf_plus_interpolated_spread" in the stand-in of the archived file)."""
+    em = read_energymap(energymap)
     days = pd.date_range(start, end, freq="D")
     ttf = gas_ttf().reindex(days)
     src = pd.Series("", index=days, dtype=object)
@@ -306,14 +355,22 @@ def gas_ztp(start: str, end: str,
     src[spread.notna() & ~before] = "ffill"
     ztp = ttf + spread
 
-    # period 2: archived official EGSI ZTP
+    # period 2: archived official EGSI ZTP, or its stand-in (column Source labels each day)
+    if not wayback.exists():
+        wayback = EGSI_REBUILT
+    if not wayback.exists():
+        raise FileNotFoundError(f"no {wayback}: run scripts/download_carbon_and_energymap.py")
     wb = pd.read_csv(wayback, sep=";")
     wb["d"] = pd.to_datetime(wb["Delivery Day"], errors="coerce")
     wb = wb.dropna(subset=["d"])
-    egsi = wb[wb["Hub"].str.strip() == "ZTP"].set_index("d")["Value"].astype(float)
+    egsi_rows = wb[wb["Hub"].str.strip() == "ZTP"].set_index("d")
+    egsi = egsi_rows["Value"].astype(float)
     p2 = (days >= ZTP_WAYBACK[0]) & (days <= ZTP_WAYBACK[1])
     ztp[p2] = egsi.reindex(days[p2]).to_numpy()
-    src[p2] = "egsi_wayback"
+    if "Source" in egsi_rows.columns:
+        src[p2] = egsi_rows["Source"].reindex(days[p2]).to_numpy()
+    else:
+        src[p2] = "egsi_wayback"
 
     # period 3: EEX end-of-day index; where the file has no index for a delivery day
     # (e.g. trading days 11-12 May 2023), the period-1 method (TTF index + same-day

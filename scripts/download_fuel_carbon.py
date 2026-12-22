@@ -10,7 +10,7 @@ Sources confirmed 15 Nov 2026 (temp_phase3_log.md 5.67-5.68), raw files under da
   and update WORLD_BANK_URL.
 - ECB reference rates (Data Portal API): GBP per EUR daily, USD per EUR monthly.
 - UK ETS Authority, "Functioning of the UK carbon market" reports (OGL v3) for 2021-22
-  and 2023: auction clearing prices are transcribed from these PDFs into a CSV afterwards.
+  and 2023: download_carbon_and_energymap.py reads the auction clearing prices from these PDFs.
 - DESNZ Final UK GHG emissions statistics 1990-2024, data tables (Table 1.3: power
   stations CO2 by fuel) -> GB direct-CO2 target.
 - NISRA/DAERA NI GHG inventory 1990-2023 bulletin (HTML): NI electricity-supply emissions,
@@ -23,7 +23,7 @@ Sources confirmed 15 Nov 2026 (temp_phase3_log.md 5.67-5.68), raw files under da
 
 Not downloaded (literature constants, already confirmed): DIW DD72/DD92 (efficiency by
 vintage, variable O&M, lignite and uranium prices), IPCC 2006 Table 2.2 (fuel factors),
-CPS GBP 18/t (HMT OOTLAR). EU ETS daily auction prices are already in data/prices/.
+CPS GBP 18/t (HMT OOTLAR). EU ETS auction prices: download_carbon_and_energymap.py.
 
 Existing files are skipped, writes are atomic, every file is recorded in
 data/raw/MANIFEST.jsonl, failures are listed at the end (exit 1; re-run retries only those).
