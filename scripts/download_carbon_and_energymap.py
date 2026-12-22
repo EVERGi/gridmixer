@@ -15,8 +15,8 @@ Builds three files of data/prices/ from public sources (no account needed):
   this year is EEX_THIS_YEAR. The reports before 2020 are .xls files, read with xlrd.
 - uk_ets_auctions_2021_<last year>.csv: the auction tables of the UK ETS Authority reports
   "Functioning of the UK carbon market", the PDFs that scripts/download_fuel_carbon.py
-  saves (a new report comes out each autumn: add it to UK_ETS_REPORTS there and to
-  UK_AUCTIONS_PER_YEAR here). Needs pdftotext (poppler-utils).
+  finds on gov.uk (a new report comes out each autumn). The number of auctions read is
+  checked against the number that the report states. Needs pdftotext (poppler-utils).
 - uk_ets_ccm_monthly_avg_2021_<last year>.csv: the monthly average prices of the Cost
   Containment Mechanism, from the gov.uk page "CCM trigger prices and average monthly
   prices: full tables" (May 2021 to the last published month).
@@ -73,14 +73,12 @@ EEX_THIS_YEAR = ("https://public.eex-group.com/eex/eua-auction-report/"
 FIRST_EU_YEAR = 2017  # the price of 31 Dec 2017 is needed for 2018
 EU_SHEETS = ["Primary Market Auction", "EU ETS1"]  # "EU ETS1" from 2026 on
 
-UK_AUCTIONS_PER_YEAR = {2021: 16, 2022: 25, 2023: 25, 2024: 25, 2025: 25}  # as the reports say
 WEDNESDAY = 2
 MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
 
 CCM_PAGE = ("https://www.gov.uk/api/content/government/publications/"
             "taking-part-in-the-uk-emissions-trading-scheme-markets/"
             "cost-containment-mechanism-ccm-trigger-prices-and-average-monthly-prices-full-table")
-CCM_FIRST_MONTH = pd.Period("2021-05", "M")
 
 ENERGYMAP_DATASET = "c1dfec2a-5ee2-47fb-871e-d3455254bcc2"
 ENERGYMAP_URL = f"https://energy-map.info/api/v1/resources/{ENERGYMAP_DATASET}/download/"
@@ -242,38 +240,56 @@ def pdf_lines(path):
     return text.splitlines()
 
 
+def scheme_years(lines, years):
+    """{year: its lines}. A report on several years has a heading "Scheme year <year>" above
+    the table of each year; the same heading stands earlier in the summary: the last counts."""
+    if len(years) == 1:
+        return {years[0]: lines}
+    starts = {}
+    for number, line in enumerate(lines):
+        for year in years:
+            if line.strip() == f"Scheme year {year}":
+                starts[year] = number
+    if sorted(starts) != sorted(years):
+        raise ValueError(f"headings 'Scheme year' found for {sorted(starts)}, expected {sorted(years)}")
+    parts = {}
+    for year in years:
+        end = len(lines)
+        for start in starts.values():
+            if starts[year] < start < end:
+                end = start
+        parts[year] = lines[starts[year]:end]
+    return parts
+
+
+def stated_count(lines):
+    """The number of auctions that a report states ("All 25 auctions ..."); None when it does not."""
+    counts = set(re.findall(r"\bAll (\d+) auctions\b", " ".join(" ".join(lines).split())))
+    if len(counts) > 1:
+        raise ValueError(f"the report states several numbers of auctions: {sorted(counts)}")
+    if len(counts) == 0:
+        return None
+    return int(counts.pop())
+
+
 def uk_auctions():
-    reports = {}
-    for name, url in carbon.UK_ETS_REPORTS.items():
-        reports[name] = fetch(url, RAW / "uk_ets" / f"functioning_of_uk_carbon_market_{name}.pdf",
-                              check=carbon.magic(b"%PDF", "PDF"),
-                              note="UK ETS Authority report, OGL v3")
     rows = []
-    for name, report in reports.items():
-        lines = pdf_lines(report)
-        if name == "2021_22":
-            # This report holds both years: the table of 2022 follows the heading line
-            # "Scheme year 2022" (the same words also stand in the table of contents, with dots).
-            heading = None
-            for number, line in enumerate(lines):
-                if line.strip() == "Scheme year 2022":
-                    heading = number
-            if heading is None:
-                raise ValueError("heading 'Scheme year 2022' not found in the report of 2021-22")
-            rows += uk_auctions_of(lines[:heading], 2021) + uk_auctions_of(lines[heading:], 2022)
-        else:
-            rows += uk_auctions_of(lines, int(name))
+    for years, report in sorted(carbon.uk_ets_reports().items()):
+        for year, lines in scheme_years(pdf_lines(report), years).items():
+            found = uk_auctions_of(lines, year)
+            stated = stated_count(lines)
+            if stated is None:
+                print(f"  {year}: {len(found)} auctions read; the report does not state their number")
+            elif stated != len(found):
+                raise ValueError(f"{len(found)} auctions read for {year}, the report states {stated}")
+            rows += found
     table = pd.DataFrame(rows).sort_values("auction_date")
-    for year, expected in UK_AUCTIONS_PER_YEAR.items():
-        found = int((table["auction_date"].dt.year == year).sum())
-        if found != expected:
-            raise ValueError(f"{found} auctions read for {year}, the report lists {expected}")
     if table["auction_date"].duplicated().any():
         raise ValueError("two UK auctions on one day")
     for day in table["auction_date"]:
         if day.day_of_week != WEDNESDAY:
             raise ValueError(f"auction date {day:%d %b %Y} is not a Wednesday")
-    out = PRICES / f"uk_ets_auctions_2021_{table['auction_date'].max().year}.csv"
+    out = PRICES / f"uk_ets_auctions_{table['auction_date'].min().year}_{table['auction_date'].max().year}.csv"
     if out.exists():
         print(f"skip {out} (exists; delete it to rebuild)")
         return
@@ -315,19 +331,19 @@ def ccm_monthly():
             if month in prices and prices[month] != price:
                 raise ValueError(f"{month}: two different prices, {prices[month]} and {price}")
             prices[month] = price
-    last_month = max(prices)
+    first_month, last_month = min(prices), max(prices)
     rows = []
-    for month in pd.period_range(CCM_FIRST_MONTH, last_month, freq="M"):
+    for month in pd.period_range(first_month, last_month, freq="M"):
         if month not in prices:
             raise ValueError(f"no CCM average price for {month}")
         rows.append({"month": str(month), "ccm_monthly_avg_gbp_per_t": prices[month]})
-    out = PRICES / f"uk_ets_ccm_monthly_avg_2021_{last_month.year}.csv"
+    out = PRICES / f"uk_ets_ccm_monthly_avg_{first_month.year}_{last_month.year}.csv"
     if out.exists():
         print(f"skip {out} (exists; delete it to rebuild)")
         return
     table = pd.DataFrame(rows)
     save_df_atomic(out, table, index=False)
-    print(f"saved {out}: {len(table)} months, {CCM_FIRST_MONTH} to {last_month}")
+    print(f"saved {out}: {len(table)} months, {first_month} to {last_month}")
 
 
 # ---------------------------------------------------------------- Energy Map (one call)

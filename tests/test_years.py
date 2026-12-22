@@ -243,3 +243,21 @@ def test_monthly_prices_are_held_to_the_end_of_the_run_year(tmp_path):
     assert str(rate.index[-1]) == "2031-12"
     assert rate.iloc[-1] == 1.2
     assert "using the last value, of February 2030" in notes.table("2031-01-01", "2031-12-31")["warning"].iloc[0]
+
+
+def test_number_of_uk_auctions_is_read_from_the_report():
+    lines = ["another success. All 25 auctions held for the", "  2025 scheme year cleared", "Saw all 25 auctions clear"]
+    assert carbon_script.stated_count(lines) == 25
+    assert carbon_script.stated_count(["Auctions occurred fortnightly"]) is None
+    with pytest.raises(ValueError):
+        carbon_script.stated_count(["All 25 auctions", "All 24 auctions"])
+
+
+def test_report_on_two_years_is_split_at_the_last_headings():
+    lines = ["Scheme year 2021", "summary", "Scheme year 2022", "summary",
+             "Scheme year 2021", "table 1", "Scheme year 2022", "table 2"]
+    parts = carbon_script.scheme_years(lines, (2021, 2022))
+    assert parts == {2021: ["Scheme year 2021", "table 1"], 2022: ["Scheme year 2022", "table 2"]}
+    assert carbon_script.scheme_years(["table"], (2023,)) == {2023: ["table"]}
+    with pytest.raises(ValueError):
+        carbon_script.scheme_years(lines[:2], (2021, 2022))

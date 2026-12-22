@@ -10,7 +10,7 @@ Sources confirmed 15 Nov 2026 (temp_phase3_log.md 5.67-5.68), raw files under da
 - ECB reference rates (Data Portal API): GBP per EUR daily, USD per EUR monthly, from
   December 2016 to today (year of the download in the file name).
 - UK ETS Authority, "Functioning of the UK carbon market" reports (OGL v3), one per year
-  (a new one each autumn, to add to UK_ETS_REPORTS): download_carbon_and_energymap.py reads the auction clearing prices from these PDFs.
+  (a new one each autumn, found on gov.uk): download_carbon_and_energymap.py reads the auction clearing prices from these PDFs.
 - DESNZ Final UK GHG emissions statistics 1990-2024, data tables (Table 1.3: power
   stations CO2 by fuel) -> GB direct-CO2 target.
 - NISRA/DAERA NI GHG inventory 1990-2023 bulletin (HTML): NI electricity-supply emissions,
@@ -45,16 +45,9 @@ TODAY = date.today()
 WORLD_BANK_PAGE = "https://www.worldbank.org/en/research/commodity-markets"
 WORLD_BANK_LINK = re.compile(r"https://thedocs\.worldbank\.org/[^\"' ]*CMO-Historical-Data-Monthly\.xlsx")
 ECB = "https://data-api.ecb.europa.eu/service/data/EXR/"
-UK_ETS_REPORTS = {
-    "2021_22": "https://assets.publishing.service.gov.uk/media/64c251a8331a650014934cbc/"
-               "functioning-of-the-uk-carbon-market.pdf",
-    "2023": "https://assets.publishing.service.gov.uk/media/673b8ccffc572967fe66a9ca/"
-            "functioning-of-uk-carbon-market-report-2023.pdf",
-    "2024": "https://assets.publishing.service.gov.uk/media/68ee0df182670806f9d5e00f/"
-            "report-on-the-functioning-of-the-UK-carbon-market-for-2024.pdf",
-    "2025": "https://assets.publishing.service.gov.uk/media/6aeafe3419b57f95dc2b80d1/"
-            "report-on-the-functioning-of-the-UK-carbon-market-for-2025.pdf",
-}
+GOV_UK = "https://www.gov.uk"
+# gov.uk's list of the yearly reports "Functioning of the UK carbon market"
+UK_ETS_COLLECTION = GOV_UK + "/api/content/government/collections/functioning-of-the-uk-carbon-market"
 DESNZ_GHG = ("https://assets.publishing.service.gov.uk/media/6982294819d3abdb495f37ce/"
              "final-greenhouse-gas-emissions-tables-2024.xlsx")
 NISRA_NI = ("https://datavis.nisra.gov.uk/daera/"
@@ -86,6 +79,30 @@ def world_bank():
           check=magic(b"PK", "xlsx"), note="World Bank Pink Sheet monthly, CC BY 4.0")
 
 
+def uk_ets_reports():
+    """Download every report of UK_ETS_COLLECTION; returns {years in its title: PDF}, e.g.
+    {(2021, 2022): ..._2021_22.pdf, (2023,): ..._2023.pdf}."""
+    reports = {}
+    for document in get(UK_ETS_COLLECTION).json()["links"]["documents"]:
+        years = tuple(sorted(int(year) for year in re.findall(r"20\d\d", document["title"])))
+        if len(years) == 0:
+            raise ValueError(f"no year in the title {document['title']!r}")
+        name = str(years[0])
+        for year in years[1:]:
+            name += f"_{year % 100}"
+        links = []
+        for attachment in get(GOV_UK + document["api_path"]).json()["details"]["attachments"]:
+            if attachment.get("content_type") == "application/pdf":
+                links.append(attachment["url"])
+        if len(links) != 1:
+            raise ValueError(f"expected one PDF for {document['title']!r}, found {links}")
+        reports[years] = fetch(links[0], RAW / "uk_ets" / f"functioning_of_uk_carbon_market_{name}.pdf",
+                               check=magic(b"%PDF", "PDF"), note="UK ETS Authority report, OGL v3")
+    if len(reports) == 0:
+        raise ValueError(f"no reports in {UK_ETS_COLLECTION}")
+    return reports
+
+
 def powerplantmatching():
     existing = sorted((RAW / "powerplantmatching").glob("powerplants_*.csv"))
     if existing:
@@ -107,10 +124,7 @@ def main():
     f.run("ecb_usd_monthly", lambda: fetch(
         ECB + "M.USD.EUR.SP00.A", RAW / f"ecb_exr_usd_per_eur_monthly_2016_{TODAY.year}.csv", check=ecb_check,
         params={"startPeriod": "2016-12", "endPeriod": f"{TODAY:%Y-%m}", "format": "csvdata"}))
-    for name, url in UK_ETS_REPORTS.items():
-        f.run(f"uk_ets_{name}", lambda u=url, n=name: fetch(
-            u, RAW / "uk_ets" / f"functioning_of_uk_carbon_market_{n}.pdf",
-            check=magic(b"%PDF", "PDF"), note="UK ETS Authority report, OGL v3"))
+    f.run("uk_ets_reports", uk_ets_reports)
     f.run("desnz_ghg", lambda: fetch(
         DESNZ_GHG, RAW / "desnz_final_ghg_emissions_tables_2024.xlsx",
         check=magic(b"PK", "xlsx"), note="DESNZ final UK GHG statistics 1990-2024, Table 1.3"))
