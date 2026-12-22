@@ -24,7 +24,7 @@ Two sources need a key:
 
 - **Energy Map** (`download_carbon_and_energymap.py --energymap`, EEX gas hub spot prices): create an account on [Energy Map](https://energy-map.info) and pass its API key in the environment variable `ENERGYMAP_TOKEN`. The API allows 10 calls per month; the script makes one call per run and at most one per day.
 
-The other sources need no key: Elia Open Data, JAO, Elexon and NESO (Great Britain), World Bank, ECB, EEX, Trading Hub Europe, NaTran, ONS, Gasradar, the UK ETS Authority, DESNZ, NISRA, euets.info and powerplantmatching.
+The other sources need no key: Elia Open Data, JAO, Elexon and NESO (Great Britain), World Bank, ECB, EEX, Trading Hub Europe, NaTran, ONS, Gasradar, the UK ETS Authority and powerplantmatching.
 
 ## Usage
 

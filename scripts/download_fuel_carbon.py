@@ -1,4 +1,4 @@
-"""Download fuel, carbon, FX, plant-vintage and CO2-target sources (PLAN.md Phase 3 (c), WP1).
+"""Download fuel, carbon, FX and plant-vintage sources (PLAN.md Phase 3 (c), WP1).
 
     python scripts/download_fuel_carbon.py
 
@@ -11,12 +11,6 @@ Sources confirmed 15 Nov 2026 (temp_phase3_log.md 5.67-5.68), raw files under da
   December 2016 to today (year of the download in the file name).
 - UK ETS Authority, "Functioning of the UK carbon market" reports (OGL v3), one per year
   (a new one each autumn, found on gov.uk): download_carbon_and_energymap.py reads the auction clearing prices from these PDFs.
-- DESNZ Final UK GHG emissions statistics 1990-2024, data tables (Table 1.3: power
-  stations CO2 by fuel) -> GB direct-CO2 target.
-- NISRA/DAERA NI GHG inventory 1990-2023 bulletin (HTML): NI electricity-supply emissions,
-  subtracted from the UK total (NI is not in the GB zone).
-- euets.info EUTL database (Abrell, version Oct 2024): installation NACE codes + verified
-  emissions -> direct-CO2 targets for BE/FR/NL/DE_LU (power filter NACE 35.11 / 35).
 - powerplantmatching powerplants.csv (CC BY 4.0), pinned to the latest commit that touched
   the file (sha written into the file name and the manifest): unit commissioning years
   (vintage shares within each ENTSO-E type).
@@ -48,13 +42,6 @@ ECB = "https://data-api.ecb.europa.eu/service/data/EXR/"
 GOV_UK = "https://www.gov.uk"
 # gov.uk's list of the yearly reports "Functioning of the UK carbon market"
 UK_ETS_COLLECTION = GOV_UK + "/api/content/government/collections/functioning-of-the-uk-carbon-market"
-DESNZ_GHG = ("https://assets.publishing.service.gov.uk/media/6982294819d3abdb495f37ce/"
-             "final-greenhouse-gas-emissions-tables-2024.xlsx")
-NISRA_NI = ("https://datavis.nisra.gov.uk/daera/"
-            "northern-ireland-greenhouse-gas-inventory-1990-2023-statistical-bulletin.html")
-EUETS_ZIP = "https://euets-info-public.s3.eu-central-1.amazonaws.com/eutl_2024_202410.zip"
-EUETS_DOC = ("https://euets-info-public.s3.eu-central-1.amazonaws.com/"
-             "Description_EUTL_database.pdf")
 PPM_COMMITS = "https://api.github.com/repos/PyPSA/powerplantmatching/commits"
 PPM_RAW = "https://raw.githubusercontent.com/PyPSA/powerplantmatching/{sha}/powerplants.csv"
 
@@ -125,18 +112,6 @@ def main():
         ECB + "M.USD.EUR.SP00.A", RAW / f"ecb_exr_usd_per_eur_monthly_2016_{TODAY.year}.csv", check=ecb_check,
         params={"startPeriod": "2016-12", "endPeriod": f"{TODAY:%Y-%m}", "format": "csvdata"}))
     f.run("uk_ets_reports", uk_ets_reports)
-    f.run("desnz_ghg", lambda: fetch(
-        DESNZ_GHG, RAW / "desnz_final_ghg_emissions_tables_2024.xlsx",
-        check=magic(b"PK", "xlsx"), note="DESNZ final UK GHG statistics 1990-2024, Table 1.3"))
-    f.run("nisra_ni", lambda: fetch(
-        NISRA_NI, RAW / "nisra_ni_ghg_inventory_1990_2023_bulletin.html",
-        note="NI electricity-supply emissions, subtracted from the UK total"))
-    f.run("euets_zip", lambda: fetch(
-        EUETS_ZIP, RAW / "euets" / "eutl_2024_202410.zip", check=magic(b"PK", "zip"),
-        note="euets.info EUTL database, version Oct 2024", timeout=600))
-    f.run("euets_doc", lambda: fetch(
-        EUETS_DOC, RAW / "euets" / "Description_EUTL_database.pdf",
-        check=magic(b"%PDF", "PDF")))
     f.run("powerplantmatching", powerplantmatching)
     f.exit()
 
