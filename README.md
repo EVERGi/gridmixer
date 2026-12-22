@@ -14,26 +14,17 @@ With pip instead: `pip install -e . pytest`.
 
 ## API keys
 
-Only the ENTSO-E scripts need a key (`download_entsoe_generation.py`, `download_entsoe_neighbours.py`, `download_be_scheduled_exchanges.py`):
+Two sources need a key:
 
-1. Create an account on the [ENTSO-E Transparency Platform](https://transparency.entsoe.eu) and ask for access to its API, as described in [ENTSO-E's help article](https://transparencyplatform.zendesk.com/hc/en-us/articles/12845911031188).
-2. Save the token in `entsoe_tokens.json` in the repository root (ignored by git):
+- **ENTSO-E** (`download_entsoe_generation.py`, `download_entsoe_neighbours.py`, `download_be_scheduled_exchanges.py`): create an account on the [ENTSO-E Transparency Platform](https://transparency.entsoe.eu) and ask for access to its API, as described in [ENTSO-E's help article](https://transparencyplatform.zendesk.com/hc/en-us/articles/12845911031188). Save the token in `entsoe_tokens.json` in the repository root (ignored by git):
 
-   ```json
-   {"api_key": "your token"}
-   ```
+  ```json
+  {"api_key": "your token"}
+  ```
 
-The other sources need no key: Elia Open Data, JAO, Elexon and NESO (Great Britain), World Bank, ECB, Trading Hub Europe, NaTran, ONS, Gasradar, the UK ETS Authority, DESNZ, NISRA, euets.info and powerplantmatching.
+- **Energy Map** (`download_carbon_and_energymap.py --energymap`, EEX gas hub spot prices): create an account on [Energy Map](https://energy-map.info) and pass its API key in the environment variable `ENERGYMAP_TOKEN`. The API allows 10 calls per month; the script makes one call per run and at most one per day.
 
-## Files added by hand
-
-No script downloads these five price files yet:
-
-- `data/prices/eex_eua_auction_daily_2022_2023.csv`: EU carbon auction prices from EEX (European Energy Exchange)
-- `data/prices/uk_ets_auctions_2021_2023.csv`: UK carbon auction prices
-- `data/prices/uk_ets_ccm_monthly_avg_2021_2023.csv`: UK carbon monthly average prices (cost containment mechanism)
-- `data/raw/energymap_eex_gas_hub_spot_<date>.csv`: EEX gas hub spot prices from [Energy Map](https://energy-map.info), Ukrainian version of the file; needs an account
-- `data/raw/gas/eex_egsi_day_45days_wayback_20230123.csv`: archived EEX EGSI Day gas prices (Internet Archive)
+The other sources need no key: Elia Open Data, JAO, Elexon and NESO (Great Britain), World Bank, ECB, EEX, Trading Hub Europe, NaTran, ONS, Gasradar, the UK ETS Authority, DESNZ, NISRA, euets.info and powerplantmatching.
 
 ## Usage
 
@@ -47,11 +38,14 @@ python scripts/download_entsoe_neighbours.py DE_LU 2023
 python scripts/download_gb.py 2023
 python scripts/download_fuel_carbon.py
 python scripts/download_gas_prices.py 2023
+ENERGYMAP_TOKEN=<your key> python scripts/download_carbon_and_energymap.py --energymap
 
 python scripts/build_pypsa_inputs.py 2023
 python -m experiments.phase3_run_pypsa 2023
 python -m experiments.phase3_validate_pypsa
 ```
+
+`download_carbon_and_energymap.py` reads PDF reports with `pdftotext` (package `poppler-utils`), and comes after the two scripts above it because it uses their files. The Internet Archive no longer serves the EEX file with the Belgian gas price of 8 December 2022 to 23 January 2023: the script rebuilds it, with 42 days from the EEX index and 5 days (8 to 12 December 2022) from the Dutch price plus the interpolated price difference.
 
 The run options `--anchor`, `--maxbex` and `--np-box` also need `scripts/download_elia.py 2023`, `scripts/download_be_scheduled_exchanges.py 2023 2023`, `scripts/download_jao_maxbex.py 2023` and `scripts/download_jao_minmax_np.py 2023`; `python -m experiments.phase3_run_pypsa --help` lists all options.
 

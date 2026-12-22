@@ -6,7 +6,8 @@ Decided 15-16 Nov 2026 (temp_phase3_log.md 5.70-5.75):
     GB    System Average Price (SAP)          ONS dataset (xlsx)
     NL    TTF (EEX TTF day index)             Gasradar.be daily CSV (CC BY 4.0)
     BE    ZTP, built later from               - data/raw/energymap_eex_gas_hub_spot_*.csv
-                                                (EEX spot data, downloaded by hand, 15 Nov)
+                                                (EEX spot data, saved by
+                                                download_carbon_and_energymap.py --energymap)
                                               - archived EEX EGSI Day file (Wayback, 47 days)
                                               - Elexys monthly EEX ZTP averages (validation)
 
@@ -30,6 +31,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pandas as pd
+import requests
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _download_utils import Failures, fetch, not_html  # noqa: E402
@@ -99,6 +101,16 @@ def natran_month(month):
     time.sleep(0.5)
 
 
+def wayback_egsi_day():
+    """Not counted as a failure: the archive answers 404 since December 2026, and
+    download_carbon_and_energymap.py rebuilds these days without the file."""
+    try:
+        fetch(WAYBACK_EGSI_DAY, OUT / "eex_egsi_day_45days_wayback_20230123.csv", check=not_html,
+              note="Internet Archive capture of EEX EGSI_Day_45_Days.csv, 2023-01-23")
+    except requests.HTTPError as problem:
+        print(f"no archived EGSI Day file ({problem}): download_carbon_and_energymap.py rebuilds it")
+
+
 def main(years):
     failures = Failures()
     for year in years:
@@ -112,17 +124,15 @@ def main(years):
     failures.run("gasradar", lambda: fetch(
         GASRADAR_URL, OUT / "gasradar_gasprijs_per_dag.csv", check=not_html,
         note="Gasradar.be, EEX TTF day index via EnergyZero, CC BY 4.0"))
-    failures.run("wayback_egsi_day", lambda: fetch(
-        WAYBACK_EGSI_DAY, OUT / "eex_egsi_day_45days_wayback_20230123.csv", check=not_html,
-        note="Internet Archive capture of EEX EGSI_Day_45_Days.csv, 2023-01-23"))
+    failures.run("wayback_egsi_day", wayback_egsi_day)
     failures.run("elexys_ztp_page", lambda: fetch(
         ELEXYS_ZTP, OUT / "elexys_eex_ztp_gas_spot.html",
         note="Elexys monthly EEX ZTP spot averages (validation target)"))
     energymap = sorted(Path("data/raw").glob("energymap_eex_gas_hub_spot_*.csv"))
-    if not energymap:
-        failures.items.append("energymap (manual download, see temp_phase3_log.md 5.70)")
+    if len(energymap) == 0:
+        print("no Energy Map file yet: run download_carbon_and_energymap.py --energymap")
     else:
-        print(f"found {energymap[-1]} (manual download, not re-fetched)")
+        print(f"found {energymap[-1]} (not re-fetched)")
     failures.exit()
 
 
