@@ -23,8 +23,7 @@ Decisions (temp_phase3_log.md 5.68-5.81):
 - Oil: World Bank "Crude oil, Brent" USD/bbl, / 1.603 MWh/bbl (IPCC crude NCV 42.3 GJ/t,
   7.33 bbl/t).
 - Lignite 3.10, uranium 3.00 EUR/MWh_th constant (DIW DD92 Table 7; user, 15 Nov).
-- Carbon: EU = EEX daily EUA auction price, each held until the next auction; 1-9 Jan
-  2022 (before the first 2022 auction) back-filled with the 10 Jan price. GB = UK ETS
+- Carbon: EU = EEX daily EUA auction price, each held until the next auction. GB = UK ETS
   auction clearing price held until the next auction (main) or the official monthly
   average of the December UKA futures (sensitivity), plus Carbon Price Support at HMRC's
   per-fuel rates, GBP -> EUR at the ECB daily rate.
@@ -227,8 +226,8 @@ def gbp_per_eur_daily(start: str, end: str, path: Path | None = None) -> pd.Seri
 def note_held(daily: pd.Series, last: pd.Timestamp, normal_gap_days: int, what: str, event: str) -> None:
     """Note the days after the last event of a step_daily series, once they exceed the
     normal pause between two events."""
-    if daily.index.max() > last + pd.Timedelta(days=normal_gap_days):
-        notes.note_gap(what, daily.index[daily.index > last], f"the last {event}, of {last:%d %b %Y}")
+    notes.note_gap(what, daily.index[daily.index > last], f"the last {event}, of {last:%d %b %Y}",
+                   normal_gap_days)
 
 
 def usd_per_eur_monthly(year: int, path: Path | None = None) -> pd.Series:

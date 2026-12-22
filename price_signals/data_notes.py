@@ -17,8 +17,9 @@ NOTES: list[dict] = []
 COLUMNS = ["what", "first_day", "last_day", "substitute", "warning"]
 
 
-def note_gap(what: str, days, substitute: str) -> None:
-    """Keep each run of consecutive days of `days` as a period without `what`."""
+def note_gap(what: str, days, substitute: str, normal_days: int = 0) -> None:
+    """Keep each run of consecutive days of `days` as a period without `what`. A period of at
+    most `normal_days` in the run is a normal pause: table() leaves it out."""
     days = pd.DatetimeIndex(sorted(set(days)))
     if len(days) == 0:
         return
@@ -32,7 +33,8 @@ def note_gap(what: str, days, substitute: str) -> None:
         previous = day
     runs.append((first, previous))
     for first, last in runs:
-        entry = {"what": what, "first_day": first, "last_day": last, "substitute": substitute}
+        entry = {"what": what, "first_day": first, "last_day": last, "substitute": substitute,
+                 "normal_days": normal_days}
         if entry not in NOTES:
             NOTES.append(entry)
 
@@ -44,6 +46,8 @@ def table(start: str | pd.Timestamp, end: str | pd.Timestamp) -> pd.DataFrame:
     periods = {}
     for entry in NOTES:
         if entry["last_day"] < start or entry["first_day"] > end:
+            continue
+        if (min(entry["last_day"], end) - entry["first_day"]).days + 1 <= entry["normal_days"]:
             continue
         key = (entry["what"], entry["substitute"])
         if key not in periods:

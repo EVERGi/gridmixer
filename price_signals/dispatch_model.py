@@ -107,6 +107,13 @@ def load_unit_generation(year: int, units: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(out)
 
 
+def last_plant_hour(year: int) -> pd.Timestamp:
+    """The last hour with output of any plant in that year's file (UTC)."""
+    g = pd.read_csv(DATA / f"entsoe_be_{year}_generation_per_plant.csv",
+                    header=[0, 1, 2], index_col=0).dropna(how="all")
+    return _utc(g.index).max()
+
+
 def load_outages(year: int) -> pd.DataFrame:
     """ENTSO-E unavailability, cleaned (temp_phase3_log.md 5.38): exact duplicates
     dropped, Cancelled/Withdrawn dropped, latest revision per mrid kept.
@@ -171,7 +178,7 @@ class DispatchResult:
 
 def run_year(year: int, method: str = "measured", extra_load_mw: pd.Series | None = None,
              eta_shift: float = 0.0) -> DispatchResult:
-    """Hourly merit-order dispatch and MEF for 2022 or 2023.
+    """Hourly merit-order dispatch and MEF for one year.
 
     method: unit rates from price_signals.units ("measured" main run, "diw", "pglib").
     extra_load_mw: optional MW added to the merit demand per hour (UTC index; aligned,

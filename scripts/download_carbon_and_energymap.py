@@ -111,6 +111,10 @@ def eu_report_files():
             if not report.exists():
                 write_atomic(report, z.read(member))
             reports[year] = report
+    for year in range(FIRST_EU_YEAR, TODAY.year):
+        if year not in reports:
+            raise ValueError(f"no report of {year} in {archive.name}: EEX has not added it yet, or delete "
+                             "the archive to download it again")
     this_year = folder / f"eex_auction_report_{TODAY.year}_{TODAY}.xlsx"
     reports[TODAY.year] = fetch(EEX_THIS_YEAR, this_year, check=carbon.magic(b"PK", "xlsx"),
                                 note=f"EEX Emission Spot Primary Market Auction Report {TODAY.year}")

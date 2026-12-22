@@ -1,5 +1,6 @@
 """Rules that let the model run on other years than 2022 and 2023: made-up data, no network."""
 import sys
+import zipfile
 from pathlib import Path
 
 import numpy as np
@@ -18,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import build_be_units_years as units_script  # noqa: E402
 import download_carbon_and_energymap as carbon_script  # noqa: E402
 import download_entsoe_neighbours as entsoe_script  # noqa: E402
+import download_gb as gb_script  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -197,8 +199,13 @@ def test_table_gets_a_year_only_once_it_is_over(tmp_path, monkeypatch):
     pd.testing.assert_frame_equal(after[before.columns], before)
 
 
-def sources_until(monkeypatch, end, neso_end):
-    """Every source of hours_with_data has values up to `end`, British demand up to `neso_end`."""
+def sources_until(monkeypatch, end, neso_end, plants_end=None):
+    """Every source of hours_with_data has values up to `end`, British demand up to `neso_end`,
+    the Belgian plants up to `plants_end` (`end` when not given)."""
+    if plants_end is None:
+        plants_end = end
+    last_hour = pd.Timestamp(plants_end, tz="Europe/Brussels").tz_convert("UTC")
+    monkeypatch.setattr(dm, "last_plant_hour", lambda year: last_hour)
     def series(index, last):
         values = pd.Series(1.0, index=index)
         values[index > pd.Timestamp(last, tz="Europe/Brussels")] = np.nan
@@ -218,6 +225,52 @@ def test_incomplete_year_stops_at_the_last_full_day_in_any_year(year, monkeypatc
     table = pin.note_stop(notes.table(f"{year}-01-01", f"{year}-11-25"), year, idx, source)
     assert table["warning"].tolist() == [
         f"The run stops on 25 Nov {year}: British demand (NESO) has no full day after it."]
+
+
+def test_year_stops_where_the_belgian_plant_file_stops(monkeypatch):
+    sources_until(monkeypatch, "2026-12-16 13:00", "2026-12-16 13:00", plants_end="2026-12-12 23:00")
+    idx, source = pin.hours_with_data(2026)
+    assert idx[-1].tz_convert("Europe/Brussels") == pd.Timestamp("2026-12-12 23:00", tz="Europe/Brussels")
+    assert source == "output per Belgian plant (ENTSO-E)"
+
+
+def test_normal_pause_at_the_end_of_a_run_is_no_warning():
+    days = pd.date_range("2026-01-01", "2026-12-31", freq="D")
+    fp.note_held(pd.Series(1.0, index=days), pd.Timestamp("2026-06-12"), 21, "auction", "price")
+    assert len(notes.table("2026-01-01", "2026-06-14")) == 0
+    assert len(notes.table("2026-01-01", "2026-07-03")) == 0
+    assert notes.table("2026-01-01", "2026-07-04")["first_day"].tolist() == ["2026-06-13"]
+
+
+def test_unfinished_month_of_british_notices_is_recognised(tmp_path):
+    path = tmp_path / "month.jsonl"
+    month = pd.Period("2026-12", "M")
+    path.write_text("")
+    assert gb_script.month_complete(path, month)
+    path.write_text('{"publishTime": "2026-12-15T10:00:00Z"}\n{"publishTime": "2026-12-16T00:03:41Z"}\n')
+    assert not gb_script.month_complete(path, month)
+    path.write_text('{"publishTime": "2026-12-31T00:01:00Z"}\n')
+    assert gb_script.month_complete(path, month)
+
+
+def test_british_generation_without_data_is_not_saved(tmp_path, monkeypatch):
+    def answer(url, out, params, check, timeout):
+        check(b"[]")
+    monkeypatch.setattr(gb_script, "fetch", answer)
+    with pytest.raises(ValueError, match="only 0 half-hours"):
+        gb_script.fuelhh(pd.Timestamp.now().year + 1)
+
+
+def test_missing_year_of_eu_auctions_is_an_error(tmp_path, monkeypatch):
+    archive = tmp_path / "archive.zip"
+    with zipfile.ZipFile(archive, "w") as z:
+        z.writestr("report-2017-data.xls", "x")
+    monkeypatch.setattr(carbon_script, "RAW", tmp_path)
+    (tmp_path / "carbon").mkdir()
+    monkeypatch.setattr(carbon_script, "eex_archive_url", lambda: "https://example.org/archive.zip")
+    monkeypatch.setattr(carbon_script, "fetch", lambda url, out, check, note: archive)
+    with pytest.raises(ValueError, match="no report of 2018"):
+        carbon_script.eu_report_files()
 
 
 def test_complete_year_keeps_all_hours_without_a_warning(monkeypatch):

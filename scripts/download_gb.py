@@ -57,8 +57,8 @@ def fuelhh(year):
         half_hours = set()
         for row in rows:
             half_hours.add(row["startTime"])
-        if len(half_hours) < expected:
-            raise ValueError(f"only {len(half_hours)} half-hours, expected {expected} or more (truncated?)")
+        if len(half_hours) < max(expected, 1):
+            raise ValueError(f"only {len(half_hours)} half-hours, expected {max(expected, 1)} or more (truncated?)")
 
     fetch(f"{BMRS}/datasets/FUELHH/stream", out, params=params, check=check, timeout=600)
 
@@ -106,15 +106,30 @@ def mid(year):
     print(f"saved {out} ({len(df)} rows)")
 
 
+def month_complete(path, month):
+    """Whether the file has messages up to the last day of `month` (no messages at all: a
+    month before Elexon's first ones, June 2017)."""
+    last_line = None
+    with path.open() as lines:
+        for line in lines:
+            last_line = line
+    if last_line is None:
+        return True
+    return json.loads(last_line)["publishTime"][:10] == f"{month.end_time:%Y-%m-%d}"
+
+
 def remit_month(month):
-    """All REMIT messages published in `month` (pd.Period), raw JSONL."""
+    """All REMIT messages published in `month` (pd.Period), raw JSONL. The current month goes
+    up to yesterday, and is downloaded again by a later run."""
     out = OUT / "elexon_remit" / f"remit_published_{month}.jsonl"
-    if out.exists():
+    if out.exists() and month_complete(out, month):
         print(f"skip {out} (exists; delete it to re-download)")
         return
-    print(f"downloading REMIT published {month} ...", flush=True)
     start = month.start_time.tz_localize("UTC")
-    end = (month + 1).start_time.tz_localize("UTC")
+    end = min((month + 1).start_time.tz_localize("UTC"), pd.Timestamp.now(tz="UTC").normalize())
+    if start == end:
+        return    # the first day of a month: no full day yet
+    print(f"downloading REMIT published {month} ...", flush=True)
     fmt = "%Y-%m-%dT%H:%MZ"
     rows = windowed(f"{BMRS}/datasets/REMIT",
                     lambda a, b: {"publishDateTimeFrom": a.strftime(fmt),

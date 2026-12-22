@@ -46,6 +46,7 @@ import numpy as np
 import pandas as pd
 
 from price_signals import data_notes as notes
+from price_signals import dispatch_model as dm
 from price_signals import fuel_prices as fp
 from price_signals import zone_inputs as zi
 from price_signals import zone_fleets as zf
@@ -143,6 +144,7 @@ def hours_with_data(year: int) -> tuple[pd.DatetimeIndex, str]:
             ends[f"load of {zone} (ENTSO-E)"] = zi.entsoe_load(zone, year, idx)[0].last_valid_index()
             generation = zi.entsoe_generation(zone, year, idx)[0].dropna(how="all")
             ends[f"generation of {zone} (ENTSO-E)"] = generation.last_valid_index()
+        ends["output per Belgian plant (ENTSO-E)"] = dm.last_plant_hour(year)
         for a, b in zi.BORDERS:
             if "GB" in (a, b):
                 continue    # gaps are filled from the British generation file
@@ -152,7 +154,7 @@ def hours_with_data(year: int) -> tuple[pd.DatetimeIndex, str]:
         raise NoData(f"{year} cannot be built, a file is missing: {error.filename or error}. "
                      f"Run the download scripts for {year} first (see README).") from error
     for name, end in ends.items():
-        if end is None:
+        if pd.isna(end):
             raise NoData(f"{year} cannot be built: no {name} in {year}.")
     first_to_end = min(ends, key=ends.get)
     stop = (ends[first_to_end] + pd.Timedelta(hours=1)).tz_convert(TZ).normalize()
@@ -289,7 +291,6 @@ def build_year(year: int) -> dict[str, pd.DataFrame]:
 
     # ---------------- BE: option (a)
     from price_signals.units import load_units
-    from price_signals import dispatch_model as dm
     units = load_units(year, method="measured")
     merit = units[units["role"] == "merit"].reset_index(drop=True)
     be_capacity = dm.unit_capacity(year, merit)
