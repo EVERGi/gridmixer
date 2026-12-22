@@ -12,7 +12,11 @@ Decided 15-16 Nov 2026 (temp_phase3_log.md 5.70-5.75):
                                               - Elexys monthly EEX ZTP averages (validation)
 
     python scripts/download_gas_prices.py            # 2022 and 2023
-    python scripts/download_gas_prices.py 2022 2023
+    python scripts/download_gas_prices.py 2019 2020
+
+THE starts in October 2021 and NaTran's zone TRF in November 2018: earlier periods are
+skipped, and the model uses the TTF price there. This year's THE file and this month's
+NaTran file stop at today: delete them to fetch the rest later.
 
 Raw files only, under data/raw/gas/ (parsing, gas-day mapping, GCV->NCV and FX happen in
 the WP2/WP3 builder, not here). Each year also gets 31 Dec of the year before: the gas
@@ -25,32 +29,32 @@ republished); NaTran public market data; ONS Open Government Licence; Gasradar C
 EEX data (Energy Map, Wayback) used, not republished (EEX permission needed for that).
 """
 
+import re
 import sys
 import time
 import xml.etree.ElementTree as ET
+from datetime import date
 from pathlib import Path
 
 import pandas as pd
 import requests
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _download_utils import Failures, fetch, not_html  # noqa: E402
+from _download_utils import Failures, fetch, get, not_html  # noqa: E402
 
 OUT = Path("data/raw/gas")
+TODAY = date.today()
+DAYS_LATE = 7   # prices come a day or two after the gas day
 
 THE_URL = "https://api.tradinghub.eu/api/dataexport/xmlexport/PricesEnergyImbalance"
 NATRAN_URL = "https://smart.natrangroupe.com/api/v1/fr/prix_bourse/graph/TRF"
-# ONS "System average price (SAP) of gas": the 2024 edition holds the full back series
-# (covers late Dec 2023, which the 2023 edition of 21 Dec 2023 does not); the 2022 edition
-# is kept as a cross-check of revisions.
-ONS_SAP = {
-    "2024_edition": "https://www.ons.gov.uk/file?uri=/economy/economicoutputandproductivity/"
-                    "output/datasets/systemaveragepricesapofgas/2024/"
-                    "systemaveragepriceofgasdataset090125.xlsx",
-    "2022_edition": "https://www.ons.gov.uk/file?uri=/economy/economicoutputandproductivity/"
-                    "output/datasets/systemaveragepricesapofgas/2022/"
-                    "systemaveragepriceofgasdataset060123.xlsx",
-}
+THE_FIRST_DAY = date(2021, 10, 1)
+NATRAN_FIRST_MONTH = pd.Period("2018-11", "M")
+# ONS "System average price (SAP) of gas": each edition holds the full series since 2018;
+# the newest one linked from the page is taken.
+ONS_SITE = "https://www.ons.gov.uk"
+ONS_PAGE = ONS_SITE + "/economy/economicoutputandproductivity/output/datasets/systemaveragepricesapofgas"
+ONS_LINK = re.compile(r"/file\?uri=[^\"' ]*/systemaveragepricesapofgas/(\d{4})/[^\"' ]*\.xlsx")
 GASRADAR_URL = "https://gasradar.be/data/gasprijs-per-dag.csv"
 # The only archived copy of EEX's former free EGSI Day file (captured 2023-01-23 11:53:50,
 # 47 delivery days 8 Dec 2022 - 23 Jan 2023; temp_phase3_log.md 5.70). "id_" = raw file.
@@ -78,26 +82,58 @@ def the_check(min_days):
     return check
 
 
+def days_expected(first, last):
+    """Gas days from first to last that must have a price: all of them, up to DAYS_LATE days
+    ago when the period is not over."""
+    days = (last - first).days + 1
+    if last >= TODAY:
+        days = max((TODAY - first).days - DAYS_LATE, 1)
+    return days
+
+
 def the_year(year):
     # 31 Dec of the year before .. 31 Dec of the year (gas days)
+    first = max(date(year - 1, 12, 31), THE_FIRST_DAY)
+    last = date(year, 12, 31)
+    if last < THE_FIRST_DAY:
+        print(f"skip THE {year}: the source starts on {THE_FIRST_DAY}")
+        return
     fetch(THE_URL, OUT / f"the_prices_energy_imbalance_{year}.xml",
-          params={"startDate": f"{year - 1}-12-31", "endDate": f"{year}-12-31"},
-          check=the_check(366), note="THE DataExport API, field VTPDailyAveragePrice")
+          params={"startDate": f"{first}", "endDate": f"{min(last, TODAY)}"},
+          check=the_check(days_expected(first, last)), note="THE DataExport API, field VTPDailyAveragePrice")
 
 
-def natran_check(content):
-    text = content.decode("utf-8", errors="replace")
-    n_days = text.count("<category label=")
-    if "Prix moyen" not in text or n_days < 28:
-        raise ValueError(f"no 'Prix moyen' series or only {n_days} days")
+def natran_check(min_days):
+    def check(content):
+        text = content.decode("utf-8", errors="replace")
+        n_days = text.count("<category label=")
+        if "Prix moyen" not in text or n_days < min_days:
+            raise ValueError(f"no 'Prix moyen' series or only {n_days} days, expected >= {min_days}")
+    return check
+
+
+def ons_sap():
+    editions = {}
+    for found in ONS_LINK.finditer(get(ONS_PAGE).text):
+        editions[int(found[1])] = ONS_SITE + found[0]
+    if len(editions) == 0:
+        raise ValueError(f"no edition found on {ONS_PAGE}")
+    newest = max(editions)
+    fetch(editions[newest], OUT / f"ons_sap_{newest}_edition.xlsx", check=is_zip,
+          note="ONS System Average Price of gas, OGL v3")
 
 
 def natran_month(month):
-    start = month.start_time
-    end = month.end_time.normalize()
+    first = month.start_time.date()
+    last = month.end_time.date()
+    if month < NATRAN_FIRST_MONTH:
+        print(f"skip NaTran {month}: the source starts in {NATRAN_FIRST_MONTH}")
+        return
+    if first > TODAY:
+        return
     fetch(NATRAN_URL, OUT / "natran_peg_trf" / f"TRF_{month}.xml",
-          params={"startDate": f"{start:%Y-%m-%d}", "endDate": f"{end:%Y-%m-%d}"},
-          check=natran_check, note="NaTran Smart, PEG zone TRF, series 'Prix moyen' (EUR/MWh 25C GCV)")
+          params={"startDate": f"{first}", "endDate": f"{min(last, TODAY)}"},
+          check=natran_check(days_expected(first, last)), note="NaTran Smart, PEG zone TRF, series 'Prix moyen' (EUR/MWh 25C GCV)")
     time.sleep(0.5)
 
 
@@ -117,12 +153,9 @@ def main(years):
         failures.run(f"the_{year}", lambda y=year: the_year(y))
         for month in pd.period_range(f"{year - 1}-12", f"{year}-12", freq="M"):
             failures.run(f"natran_{month}", lambda m=month: natran_month(m))
-    for name, url in ONS_SAP.items():
-        failures.run(f"ons_sap_{name}", lambda u=url, n=name: fetch(
-            u, OUT / f"ons_sap_{n}.xlsx", check=is_zip,
-            note="ONS System Average Price of gas, OGL v3"))
+    failures.run("ons_sap", ons_sap)
     failures.run("gasradar", lambda: fetch(
-        GASRADAR_URL, OUT / "gasradar_gasprijs_per_dag.csv", check=not_html,
+        GASRADAR_URL, OUT / f"gasradar_gasprijs_per_dag_{TODAY}.csv", check=not_html,
         note="Gasradar.be, EEX TTF day index via EnergyZero, CC BY 4.0"))
     failures.run("wayback_egsi_day", wayback_egsi_day)
     failures.run("elexys_ztp_page", lambda: fetch(

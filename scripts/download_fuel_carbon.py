@@ -5,12 +5,12 @@
 Sources confirmed 15 Nov 2026 (temp_phase3_log.md 5.67-5.68), raw files under data/raw/:
 - World Bank Pink Sheet monthly xlsx (CC BY 4.0): "Coal, South African" (main coal price),
   "Coal, Australian" (sensitivity), "Crude oil, Brent" (oil).
-  The URL contains a release hash; if it fails with 404, take the current
-  "Monthly prices" link from https://www.worldbank.org/en/research/commodity-markets
-  and update WORLD_BANK_URL.
-- ECB reference rates (Data Portal API): GBP per EUR daily, USD per EUR monthly.
-- UK ETS Authority, "Functioning of the UK carbon market" reports (OGL v3) for 2021-22
-  and 2023: download_carbon_and_energymap.py reads the auction clearing prices from these PDFs.
+  The address changes with each release: it is read from WORLD_BANK_PAGE, and the file name
+  holds the month of the download.
+- ECB reference rates (Data Portal API): GBP per EUR daily, USD per EUR monthly, from
+  December 2016 to today (year of the download in the file name).
+- UK ETS Authority, "Functioning of the UK carbon market" reports (OGL v3), one per year
+  (a new one each autumn, to add to UK_ETS_REPORTS): download_carbon_and_energymap.py reads the auction clearing prices from these PDFs.
 - DESNZ Final UK GHG emissions statistics 1990-2024, data tables (Table 1.3: power
   stations CO2 by fuel) -> GB direct-CO2 target.
 - NISRA/DAERA NI GHG inventory 1990-2023 bulletin (HTML): NI electricity-supply emissions,
@@ -27,9 +27,12 @@ CPS GBP 18/t (HMT OOTLAR). EU ETS auction prices: download_carbon_and_energymap.
 
 Existing files are skipped, writes are atomic, every file is recorded in
 data/raw/MANIFEST.jsonl, failures are listed at the end (exit 1; re-run retries only those).
+price_signals/fuel_prices.py reads the newest file of each source.
 """
 
+import re
 import sys
+from datetime import date
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -37,14 +40,20 @@ from _download_utils import Failures, fetch, get, not_html  # noqa: E402
 
 RAW = Path("data/raw")
 
-WORLD_BANK_URL = ("https://thedocs.worldbank.org/en/doc/18675f1d1639c7a34d463f59263ba0a2-"
-                  "0050012025/related/CMO-Historical-Data-Monthly.xlsx")
+TODAY = date.today()
+
+WORLD_BANK_PAGE = "https://www.worldbank.org/en/research/commodity-markets"
+WORLD_BANK_LINK = re.compile(r"https://thedocs\.worldbank\.org/[^\"' ]*CMO-Historical-Data-Monthly\.xlsx")
 ECB = "https://data-api.ecb.europa.eu/service/data/EXR/"
 UK_ETS_REPORTS = {
     "2021_22": "https://assets.publishing.service.gov.uk/media/64c251a8331a650014934cbc/"
                "functioning-of-the-uk-carbon-market.pdf",
     "2023": "https://assets.publishing.service.gov.uk/media/673b8ccffc572967fe66a9ca/"
             "functioning-of-uk-carbon-market-report-2023.pdf",
+    "2024": "https://assets.publishing.service.gov.uk/media/68ee0df182670806f9d5e00f/"
+            "report-on-the-functioning-of-the-UK-carbon-market-for-2024.pdf",
+    "2025": "https://assets.publishing.service.gov.uk/media/6aeafe3419b57f95dc2b80d1/"
+            "report-on-the-functioning-of-the-UK-carbon-market-for-2025.pdf",
 }
 DESNZ_GHG = ("https://assets.publishing.service.gov.uk/media/6982294819d3abdb495f37ce/"
              "final-greenhouse-gas-emissions-tables-2024.xlsx")
@@ -69,6 +78,14 @@ def ecb_check(content):
         raise ValueError("no OBS_VALUE column: not an ECB csvdata response")
 
 
+def world_bank():
+    links = sorted(set(WORLD_BANK_LINK.findall(get(WORLD_BANK_PAGE).text)))
+    if len(links) != 1:
+        raise ValueError(f"expected one 'Monthly prices' link on {WORLD_BANK_PAGE}, found {links}")
+    fetch(links[0], RAW / f"worldbank_cmo_historical_data_monthly_{TODAY:%Y-%m}.xlsx",
+          check=magic(b"PK", "xlsx"), note="World Bank Pink Sheet monthly, CC BY 4.0")
+
+
 def powerplantmatching():
     existing = sorted((RAW / "powerplantmatching").glob("powerplants_*.csv"))
     if existing:
@@ -83,15 +100,13 @@ def powerplantmatching():
 
 def main():
     f = Failures()
-    f.run("world_bank", lambda: fetch(
-        WORLD_BANK_URL, RAW / "worldbank_cmo_historical_data_monthly.xlsx",
-        check=magic(b"PK", "xlsx"), note="World Bank Pink Sheet monthly, CC BY 4.0"))
+    f.run("world_bank", world_bank)
     f.run("ecb_gbp_daily", lambda: fetch(
-        ECB + "D.GBP.EUR.SP00.A", RAW / "ecb_exr_gbp_per_eur_daily.csv", check=ecb_check,
-        params={"startPeriod": "2021-12-01", "endPeriod": "2024-01-31", "format": "csvdata"}))
+        ECB + "D.GBP.EUR.SP00.A", RAW / f"ecb_exr_gbp_per_eur_daily_2016_{TODAY.year}.csv", check=ecb_check,
+        params={"startPeriod": "2016-12-01", "endPeriod": f"{TODAY}", "format": "csvdata"}))
     f.run("ecb_usd_monthly", lambda: fetch(
-        ECB + "M.USD.EUR.SP00.A", RAW / "ecb_exr_usd_per_eur_monthly.csv", check=ecb_check,
-        params={"startPeriod": "2021-12", "endPeriod": "2024-01", "format": "csvdata"}))
+        ECB + "M.USD.EUR.SP00.A", RAW / f"ecb_exr_usd_per_eur_monthly_2016_{TODAY.year}.csv", check=ecb_check,
+        params={"startPeriod": "2016-12", "endPeriod": f"{TODAY:%Y-%m}", "format": "csvdata"}))
     for name, url in UK_ETS_REPORTS.items():
         f.run(f"uk_ets_{name}", lambda u=url, n=name: fetch(
             u, RAW / "uk_ets" / f"functioning_of_uk_carbon_market_{n}.pdf",

@@ -19,6 +19,7 @@ dependencies = [
     "jao-py>=0.7.5",
     "lxml>=4.9.1",
     "requests>=2.19.0",
+    "xlrd>=1.2.0",
 ]
 
 [dependency-groups]
