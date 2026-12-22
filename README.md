@@ -32,7 +32,7 @@ No script downloads these five price files yet:
 - `data/prices/eex_eua_auction_daily_2022_2023.csv`: EU carbon auction prices from EEX (European Energy Exchange)
 - `data/prices/uk_ets_auctions_2021_2023.csv`: UK carbon auction prices
 - `data/prices/uk_ets_ccm_monthly_avg_2021_2023.csv`: UK carbon monthly average prices (cost containment mechanism)
-- `data/raw/energymap_eex_gas_hub_spot_<date>.csv`: EEX gas hub spot prices from [Energy Map](https://energy-map.info), which needs an account
+- `data/raw/energymap_eex_gas_hub_spot_<date>.csv`: EEX gas hub spot prices from [Energy Map](https://energy-map.info), Ukrainian version of the file; needs an account
 - `data/raw/gas/eex_egsi_day_45days_wayback_20230123.csv`: archived EEX EGSI Day gas prices (Internet Archive)
 
 ## Usage
