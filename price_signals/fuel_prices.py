@@ -299,9 +299,12 @@ def rebuild_egsi_day(em: pd.DataFrame, ttf: pd.Series) -> pd.DataFrame:
     A day takes the EEX ZTP end_of_day_index (= EGSI ZTP) when the Energy Map file has one
     ("eex_eod_index"); otherwise the TTF index plus the ZTP-TTF last-price spread,
     interpolated in time between the nearest delivery days that have a spread
-    ("ttf_plus_interpolated_spread"). Tested on 2023-2025 days that have the index: TTF +
-    spread is off by 0.40 EUR/MWh (median) and 3.5 EUR/MWh (95th percentile), against 0.89
-    and 14.9 for a linear interpolation of the price over 4 missing days."""
+    ("ttf_plus_interpolated_spread").
+
+    Error of the second rule, tested by hiding 4 days in a row that have the index: median
+    0.4 EUR/MWh and 95th percentile 14 on 24 Jan 2023 - 2025 (0.8 and 14 when the price itself
+    is interpolated); median 3.8 on 13 Dec 2022 - 23 Jan 2023, the nearest days (2.6 when the
+    price itself is interpolated)."""
     days = pd.date_range(ZTP_WAYBACK[0], ZTP_WAYBACK[1], freq="D")
     eod = _ztp_eod_by_delivery(em).reindex(days)
     margin = pd.Timedelta(days=14)
