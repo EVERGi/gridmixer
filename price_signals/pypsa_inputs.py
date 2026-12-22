@@ -33,13 +33,19 @@ build_year(year) returns a dict of DataFrames (written by scripts/build_pypsa_in
                  p99 of the hourly observed flow per month; flows_observed;
 - prices         hourly fuel/carbon prices (main) and observed day-ahead prices (EUR/MWh,
                  GB = APX MID converted at the ECB rate) for validation;
-- checks         long table (zone, item, value, unit, note) = the WP2 data checks.
+- checks         long table (zone, item, value, unit, note) = the WP2 data checks;
+- data_notes     one warning per period filled with a substitute (data_notes.py), to show
+                 with the results; empty when every input came from its own source.
+
+Any year from 2018 (first year with a TTF price); the current year stops at the last full
+day that every zone has (hours_with_data).
 """
 from __future__ import annotations
 
 import numpy as np
 import pandas as pd
 
+from price_signals import data_notes as notes
 from price_signals import fuel_prices as fp
 from price_signals import zone_inputs as zi
 from price_signals import zone_fleets as zf
@@ -121,8 +127,43 @@ def type_availability(cap: float, lost: pd.Series, observed: pd.Series) -> tuple
     return np.maximum(avail, observed), floor_binding
 
 
-def build_year(year: int) -> dict[str, pd.DataFrame]:
+def hours_with_data(year: int) -> pd.DatetimeIndex:
+    """The hours of `year`; for the current year, up to the last full day for which the
+    ENTSO-E load of the four zones and the two British files have data."""
     idx = fp.hourly_index(year)
+    if year < pd.Timestamp.now(tz=TZ).year:
+        return idx
+    ends = [zi.gb_fuelhh(year, idx)[0].iloc[:, 0].last_valid_index(),
+            zi.gb_neso(year, idx)["nd"].last_valid_index()]
+    for zone in ("BE", "FR", "NL", "DE_LU"):
+        ends.append(zi.entsoe_load(zone, year, idx)[0].last_valid_index())
+    last_day = min(ends).tz_convert(TZ).normalize()
+    return idx[idx < last_day]
+
+
+def note_units(units: pd.DataFrame, year: int) -> None:
+    """Note the Belgian merit units whose emission rate or capacity in `year` is a
+    substitute (units.load_units, dispatch_model.available_capacity)."""
+    days = pd.date_range(f"{year}-01-01", f"{year}-12-31", freq="D")
+    for _, unit in units.iterrows():
+        if unit["ef_basis"] != f"measured {year}":
+            if unit["ef_basis"].startswith("measured"):
+                other_year = unit["ef_basis"].split()[1]
+                substitute = f"its {other_year} rate ({unit['ef_g_per_kwh']:.0f} g/kWh)"
+            else:
+                substitute = f"the rate of its DIW efficiency ({unit['ef_g_per_kwh']:.0f} g/kWh)"
+            notes.note_gap(f"verified CO2 emissions of {unit['unit']} (EU registry)", days, substitute)
+        if pd.isna(unit[f"capacity_mw_{year}"]):
+            first = days[0]
+            if pd.notna(unit["in_market_from"]):
+                first = max(first, pd.Timestamp(unit["in_market_from"]).tz_convert(None).normalize())
+            notes.note_gap(f"ENTSO-E capacity of {unit['unit']}", days[days >= first],
+                           "its highest output of the year")
+
+
+def build_year(year: int) -> dict[str, pd.DataFrame]:
+    notes.NOTES.clear()
+    idx = hours_with_data(year)
     checks = []
 
     def chk(zone, item, value, unit="", note=""):
@@ -142,8 +183,9 @@ def build_year(year: int) -> dict[str, pd.DataFrame]:
     # ---------------- flows on modelled borders
     flows = {}
     for a, b in zi.BORDERS:
+        measured = {(a, b): zi.entsoe_flow(a, b, year, idx), (b, a): zi.entsoe_flow(b, a, year, idx)}
         for x, y in ((a, b), (b, a)):
-            s = zi.entsoe_flow(x, y, year, idx)
+            s = measured[(x, y)]
             n_nan = int(s.isna().sum())
             if "GB" in (x, y) and n_nan:
                 other = x if y == "GB" else y
@@ -152,6 +194,12 @@ def build_year(year: int) -> dict[str, pd.DataFrame]:
                 chk(f"{x}->{y}", "flow_hours_filled_from_fuelhh", n_nan - int(s.isna().sum()), "h")
             s, n = zi.fill_short_gaps(s)
             chk(f"{x}->{y}", "flow_hours_interpolated", n, "h", "<= 6 h")
+            # ENTSO-E leaves out the empty direction of some hours (Belgium-Germany, 2026)
+            opposite = s.isna() & (measured[(y, x)] > 0)
+            if opposite.any():
+                s = s.mask(opposite, 0.0)
+                chk(f"{x}->{y}", "flow_hours_zero_opposite_flow", int(opposite.sum()), "h")
+            s = notes.fill_from_other_week(s, f"flow {x} to {y} (ENTSO-E)", TZ)
             if s.isna().any():
                 raise ValueError(f"flow {x}->{y} {year}: {int(s.isna().sum())} hours still missing")
             flows[(x, y)] = s.clip(lower=0)
@@ -172,7 +220,7 @@ def build_year(year: int) -> dict[str, pd.DataFrame]:
         return tot
 
     # ---------------- prices
-    prices = fp.hourly_prices(year)
+    prices = fp.hourly_prices(year).loc[idx]
     _, be_src = fp.daily_gas_eur_gcv([year])
     for lab, n in be_src.value_counts().items():
         chk("BE", f"ztp_days_{lab or 'empty'}", int(n), "days", "source of the BE gas price per gas day")
@@ -196,11 +244,22 @@ def build_year(year: int) -> dict[str, pd.DataFrame]:
         chk(zone, f"floor_mean_mw|{t}", floor.mean(), "MW", "trailing 30-day min (must-run switch)")
         return capped, floor
 
+    def dispatchable_types(zone, gen):
+        """The dispatchable types with output and with plants that year. Output left after the
+        last plant closed (GB coal, 100 MWh in 2025) stays fixed at the observed value."""
+        produced = [t for t in zi.DISPATCHABLE if t in gen and gen[t].max() > 0]
+        types = zf.types_with_plants(zone, year, produced)
+        for t in produced:
+            if t not in types:
+                chk(zone, f"fixed_no_plants_left|{t}", gen[t].sum() / 1e6, "TWh", "not dispatchable: no plant in powerplantmatching")
+        return types
+
     # ---------------- BE: option (a)
     from price_signals.units import load_units
     from price_signals import dispatch_model as dm
     units = load_units(year, method="measured")
     merit = units[units["role"] == "merit"].reset_index(drop=True)
+    note_units(merit, year)
     be_unit_gen = dm.load_unit_generation(year, merit).reindex(idx)
     if be_unit_gen.isna().any().any():
         chk("BE", "merit_unit_gen_missing_hours", int(be_unit_gen.isna().any(axis=1).sum()), "h", "set to 0")
@@ -220,6 +279,8 @@ def build_year(year: int) -> dict[str, pd.DataFrame]:
         load, n_load = zi.entsoe_load(zone, year, idx)
         chk(zone, "generation_filled_hours", n_gen, "h")
         chk(zone, "load_filled_hours", n_load, "h")
+        gen = notes.fill_from_other_week(gen, f"generation of {zone} (ENTSO-E)", TZ)
+        load = notes.fill_from_other_week(load, f"load of {zone} (ENTSO-E)", TZ)
         for t in cons:
             if cons[t].sum() > 0:
                 chk(zone, f"consumption_twh|{t}", cons[t].sum() / 1e6, "TWh", "counted as load")
@@ -229,13 +290,16 @@ def build_year(year: int) -> dict[str, pd.DataFrame]:
         for nb in zi.ENTSOE_NEIGHBOURS[zone]:
             if nb in zi.ZONES:
                 continue
-            fin = zi.fill_short_gaps(zi.entsoe_flow(nb, zone, year, idx))[0].fillna(0.0)
-            fout = zi.fill_short_gaps(zi.entsoe_flow(zone, nb, year, idx))[0].fillna(0.0)
-            boundary += fin - fout
+            fin = zi.fill_short_gaps(zi.entsoe_flow(nb, zone, year, idx))[0]
+            fout = zi.fill_short_gaps(zi.entsoe_flow(zone, nb, year, idx))[0]
+            empty = int((fin.isna() & fout.isna()).sum())
+            if empty > 0:
+                chk(f"{zone}-{nb}", "boundary_flow_hours_without_data", empty, "h", "counted as 0")
+            boundary += fin.fillna(0.0) - fout.fillna(0.0)
         if zone == "BE":
             disp_obs = be_unit_gen.sum(axis=1)
         else:
-            types = [t for t in zi.DISPATCHABLE if t in gen and gen[t].max() > 0]
+            types = dispatchable_types(zone, gen)
             disp = gen[types]
             disp_obs = disp.sum(axis=1)
             cap = zi.entsoe_capacity(zone, year)
@@ -289,8 +353,10 @@ def build_year(year: int) -> dict[str, pd.DataFrame]:
     if unmapped:
         raise ValueError(f"unmapped FUELHH fuel types {unmapped}")
     gb_gen = fuelhh[gb_types].T.groupby(lambda c: zi.GB_FUELHH_TYPES[c]).sum().T
-    gb_disp_types = [t for t in zi.DISPATCHABLE if t in gb_gen and gb_gen[t].max() > 0]
-    notices = zi.gb_remit()
+    gb_disp_types = dispatchable_types("GB", gb_gen)
+    # the notices download_gb.py fetches for this year (next year's correct some of them),
+    # whatever other years are on disk
+    notices = zi.gb_remit((year - 1, year, year + 1))
     units_gb = zi.gb_units(notices, year)
     segs = zi.gb_remit_segments(notices[notices["affectedUnit"].isin(units_gb["unit"])])
     lost_gb = zi.lost_mw_by(segs, "plant_type", idx)
@@ -350,8 +416,8 @@ def build_year(year: int) -> dict[str, pd.DataFrame]:
     p_max_nl_df = pd.DataFrame(p_max_nl_other)[tr_all["id"]]
     p_max_cap_df = pd.DataFrame(p_max_cap)[tr_all["id"]]
     cost = {"cost_main": zf.marginal_cost(tr_all, prices),
-            "cost_be_ttf": zf.marginal_cost(tr_all, fp.hourly_prices(year, be_gas="ttf")),
-            "cost_uka_ccm": zf.marginal_cost(tr_all, fp.hourly_prices(year, uk_carbon="ccm_monthly"))}
+            "cost_be_ttf": zf.marginal_cost(tr_all, fp.hourly_prices(year, be_gas="ttf").loc[idx]),
+            "cost_uka_ccm": zf.marginal_cost(tr_all, fp.hourly_prices(year, uk_carbon="ccm_monthly").loc[idx])}
 
     da = pd.DataFrame({z: zi.day_ahead_price(z, year, idx) for z in ("BE", "FR", "NL", "DE_LU")})
     da["GB"] = zi.gb_mid_price_gbp(year, idx) / prices["fx_gbp_per_eur"]
@@ -360,7 +426,8 @@ def build_year(year: int) -> dict[str, pd.DataFrame]:
     return {"balance": bal, "tranches": tr_all, "p_max": p_max_df, "p_max_nl_other_gas": p_max_nl_df,
             "p_max_cap7d": p_max_cap_df, "p_min_floor": p_min_df,
             **cost, "links": links, "link_p_max": link_p_max, "flows_observed": flows_df,
-            "prices": prices, "da_prices_observed": da, "checks": pd.DataFrame(checks)}
+            "prices": prices, "da_prices_observed": da, "checks": pd.DataFrame(checks),
+            "data_notes": notes.table(f"{year - 1}-12-31", f"{idx[-1].tz_convert(TZ):%Y-%m-%d}")}
 
 
 def _balance(load, fixed, disp_obs, modelled_net, boundary, fixed_renewable) -> pd.DataFrame:

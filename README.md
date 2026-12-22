@@ -1,6 +1,6 @@
 # gridmixer
 
-Hourly dispatch model of Belgium and its neighbours (France, the Netherlands, Germany-Luxembourg and Great Britain) in [PyPSA](https://pypsa.org), built from public data: one node per bidding zone, linked by the cross-border connections. Written for 2022 and 2023.
+Hourly dispatch model of Belgium and its neighbours (France, the Netherlands, Germany-Luxembourg and Great Britain) in [PyPSA](https://pypsa.org), built from public data: one node per bidding zone, linked by the cross-border connections. Any year from 2018 (before it, there is no gas price).
 
 ## Installation
 
@@ -42,11 +42,17 @@ ENERGYMAP_TOKEN=<your key> python scripts/download_carbon_and_energymap.py --ene
 
 python scripts/build_pypsa_inputs.py 2023
 python -m experiments.phase3_run_pypsa 2023
-python -m experiments.phase3_validate_pypsa
+python -m experiments.phase3_validate_pypsa 2023
 ```
 
 `download_carbon_and_energymap.py` reads PDF reports with `pdftotext` (package `poppler-utils`), and comes after the two scripts above it because it uses their files. The Internet Archive no longer serves the EEX file with the Belgian gas price of 8 December 2022 to 23 January 2023: the script rebuilds it, with 42 days from the EEX index and 5 days (8 to 12 December 2022) from the Dutch price plus the interpolated price difference.
 
-The run options `--anchor`, `--maxbex` and `--np-box` also need `scripts/download_elia.py 2023`, `scripts/download_be_scheduled_exchanges.py 2023 2023`, `scripts/download_jao_maxbex.py 2023` and `scripts/download_jao_minmax_np.py 2023`; `python -m experiments.phase3_run_pypsa --help` lists all options.
+The current year stops at the last full day that every zone has. Downloads that already exist are skipped: delete the files of the current year to fetch newer data.
+
+**Missing data.** Days and hours that a source does not cover take a substitute (for example the Dutch gas price where the Belgian one is missing, or the last known coal price). Each substitute is a warning, printed by the build and the run, and saved in `data/pypsa_inputs/<year>/data_notes.csv` and next to the results. Show these warnings with the results.
+
+**A new year.** The Belgian power plants are in `price_signals/be_units.csv`, from 2017 to 2026. `python scripts/build_be_units_years.py --download` adds the columns of the years that have been downloaded.
+
+The run options `--anchor`, `--maxbex` and `--np-box` also need `scripts/download_elia.py 2023`, `scripts/download_be_scheduled_exchanges.py 2023 2023`, `scripts/download_jao_maxbex.py 2023` and `scripts/download_jao_minmax_np.py 2023`; the JAO data exist from 2022. `python -m experiments.phase3_run_pypsa --help` lists all options.
 
 Tests: `uv run pytest`.
