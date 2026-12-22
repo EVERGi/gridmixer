@@ -91,13 +91,20 @@ def _utc(index) -> pd.DatetimeIndex:
 
 
 def load_unit_generation(year: int, units: pd.DataFrame) -> pd.DataFrame:
-    """Observed hourly MW per unit (sum of its GT/ST columns), UTC index."""
+    """Observed hourly MW per unit (sum of its GT/ST columns in that year's file; Vilvoorde
+    has no ST column in 2018-2020), UTC index."""
     g = pd.read_csv(DATA / f"entsoe_be_{year}_generation_per_plant.csv",
                     header=[0, 1, 2], index_col=0)
     g.columns = g.columns.get_level_values(0)
     g.index = _utc(g.index)
-    return pd.DataFrame({u.unit: g[u.generation_columns].sum(axis=1)
-                         for _, u in units.iterrows()})
+    out = {}
+    for _, u in units.iterrows():
+        present = []
+        for column in u.generation_columns:
+            if column in g.columns:
+                present.append(column)
+        out[u.unit] = g[present].sum(axis=1)
+    return pd.DataFrame(out)
 
 
 def load_outages(year: int) -> pd.DataFrame:
@@ -128,11 +135,17 @@ def lost_capacity(outages: pd.DataFrame, eics: list[str], index: pd.DatetimeInde
 
 def available_capacity(units: pd.DataFrame, gen: pd.DataFrame, outages: pd.DataFrame,
                        year: int) -> pd.DataFrame:
-    """Hourly available MW per merit unit (columns = unit names)."""
-    cap = np.maximum(units[f"capacity_mw_{year}"].to_numpy(), gen[units["unit"]].max().to_numpy())
+    """Hourly available MW per merit unit (columns = unit names). A unit missing from that
+    year's ENTSO-E capacity list gets its highest output; none before in_market_from."""
+    listed = units[f"capacity_mw_{year}"].fillna(0.0).to_numpy()
+    cap = np.maximum(listed, gen[units["unit"]].max().to_numpy())
     lost = lost_capacity(outages, list(units["eic"]), gen.index)
     avail = np.clip(cap[None, :] - lost.to_numpy(), 0.0, cap[None, :])
-    return pd.DataFrame(avail, index=gen.index, columns=list(units["unit"]))
+    out = pd.DataFrame(avail, index=gen.index, columns=list(units["unit"]))
+    for _, u in units.iterrows():
+        if pd.notna(u.in_market_from):
+            out.loc[out.index < pd.Timestamp(u.in_market_from), u.unit] = 0.0
+    return out
 
 
 # --------------------------------------------------------------------------- run

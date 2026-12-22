@@ -5,6 +5,8 @@ import pytest
 
 from price_signals.units import (
     GAS_T_CO2_PER_MWH_FUEL,
+    UNITS_CSV,
+    YEARS,
     diw_efficiency,
     emission_factor_g_per_kwh,
     load_sources,
@@ -55,23 +57,30 @@ def test_every_source_has_url_and_quote():
     assert src[["citation", "url", "accessed", "verbatim_quote"]].notna().all().all()
 
 
-@pytest.mark.parametrize("year", [2022, 2023])
+# In ENTSO-E's list without any output in 2017-2026, so not in the table: Langerlo 1 and 2
+# (2017), Luminus Seraing 2.0 CCGT (2026)
+LISTED_WITHOUT_OUTPUT = {"22WLANGER0001694", "22WLANGER000171H", "22W20231024----8"}
+
+
+@pytest.mark.parametrize("year", YEARS)
 def test_matches_entsoe_files(year):
     cap_path = DATA / f"entsoe_be_{year}_capacity_per_unit.csv"
     gen_path = DATA / f"entsoe_be_{year}_generation_per_plant.csv"
     if not (cap_path.exists() and gen_path.exists()):
         pytest.skip("ENTSO-E per-unit files not downloaded")
-    units = load_units()
+    table = pd.read_csv(UNITS_CSV, dtype={"eic": str})
     cap = pd.read_csv(cap_path)
     thermal = cap[~cap.production_type.isin(
-        ["Nuclear", "Wind Offshore", "Wind Onshore", "Hydro Pumped Storage"])]
-    # every non-nuclear/wind/storage ENTSO-E unit is in the list, and vice versa
-    assert set(thermal.eic) == set(units.eic)
-    merged = units.merge(thermal, on="eic")
+        ["Nuclear", "Wind Offshore", "Wind Onshore", "Hydro Pumped Storage", "Energy storage"])]
+    # every non-nuclear/wind/storage ENTSO-E unit is in the table, or never ran
+    for eic in thermal.eic:
+        assert eic in set(table.eic) or eic in LISTED_WITHOUT_OUTPUT
+    merged = table.merge(thermal, on="eic")
     assert (merged[f"capacity_mw_{year}"] == merged["capacity_mw"]).all()
+    # a unit with output that year has its columns in that year's file
     gen_cols = set(pd.read_csv(gen_path, header=[0, 1, 2], nrows=0).columns.get_level_values(0))
-    for cols in units.generation_columns:
-        assert set(cols) <= gen_cols
+    for cols in load_units(year).generation_columns:
+        assert set(cols) & gen_cols
 
 
 def test_measured_rates_and_fallback():
@@ -93,12 +102,12 @@ def test_measured_rates_and_fallback():
 def test_methods_and_bad_args():
     assert (load_units(method="pglib").query("role == 'merit'").ef_g_per_kwh == 362.1).all()
     with pytest.raises(ValueError):
-        load_units(2021)
+        load_units(2016)
     with pytest.raises(ValueError):
         load_units(method="average")
 
 
-@pytest.mark.parametrize("year", [2022, 2023])
+@pytest.mark.parametrize("year", YEARS)
 def test_stored_generation_matches_entsoe(year):
     gen_path = DATA / f"entsoe_be_{year}_generation_per_plant.csv"
     if not gen_path.exists():
@@ -106,4 +115,8 @@ def test_stored_generation_matches_entsoe(year):
     g = pd.read_csv(gen_path, header=[0, 1, 2], index_col=0)
     g.columns = g.columns.get_level_values(0)
     for _, u in load_units(year).iterrows():
-        assert g[u.generation_columns].sum().sum() == pytest.approx(u[f"gen_mwh_{year}"], abs=0.01)
+        present = []
+        for column in u.generation_columns:
+            if column in g.columns:
+                present.append(column)
+        assert g[present].sum().sum() == pytest.approx(u[f"gen_mwh_{year}"], abs=0.01)
