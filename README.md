@@ -47,7 +47,7 @@ python -m experiments.phase3_validate_pypsa 2023
 
 `download_carbon_and_energymap.py` reads PDF reports with `pdftotext` (package `poppler-utils`), and comes after the two scripts above it because it uses their files. The Internet Archive no longer serves the EEX file with the Belgian gas price of 8 December 2022 to 23 January 2023: the script rebuilds it, with 42 days from the EEX index and 5 days (8 to 12 December 2022) from the Dutch price plus the interpolated price difference.
 
-The current year stops at the last full day that every zone has. Downloads that already exist are skipped: delete the files of the current year to fetch newer data.
+A year that is not complete stops at the last full day that every source has, with a warning. Downloads that already exist are skipped: delete the files of that year to fetch newer data.
 
 **Missing data.** Days and hours that a source does not cover take a substitute (for example the Dutch gas price where the Belgian one is missing, or the last known coal price). Each substitute is a warning, printed by the build and the run, and saved in `data/pypsa_inputs/<year>/data_notes.csv` and next to the results. Show these warnings with the results.
 

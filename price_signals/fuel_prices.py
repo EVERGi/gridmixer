@@ -158,11 +158,6 @@ def all_csv(folder: Path, pattern: str, date_column: str) -> pd.DataFrame:
     return table.sort_values(date_column)
 
 
-def this_december() -> pd.Period:
-    """The month up to which monthly prices are extended."""
-    return pd.Period(f"{pd.Timestamp.now().year}-12", "M")
-
-
 def step_daily(points: pd.Series, start: str, end: str, backfill_days: int = 0) -> pd.Series:
     """Event prices (e.g. auctions) held until the next event, on every calendar day
     start..end. Days before the first event are back-filled only within backfill_days."""
@@ -236,13 +231,13 @@ def note_held(daily: pd.Series, last: pd.Timestamp, normal_gap_days: int, what: 
         notes.note_gap(what, daily.index[daily.index > last], f"the last {event}, of {last:%d %b %Y}")
 
 
-def usd_per_eur_monthly(path: Path | None = None) -> pd.Series:
-    """ECB reference rate USD per EUR, monthly average."""
+def usd_per_eur_monthly(year: int, path: Path | None = None) -> pd.Series:
+    """ECB reference rate USD per EUR, monthly average; the last one is held to December of `year`."""
     if path is None:
         path = latest_file(RAW, "ecb_exr_usd_per_eur_monthly*.csv")
     s = _ecb(path)
     s.index = pd.PeriodIndex(s.index, freq="M")
-    return notes.hold_last_month(s, "USD exchange rate (ECB)", this_december())
+    return notes.hold_last_month(s, "USD exchange rate (ECB)", pd.Period(f"{year}-12", "M"))
 
 
 # ---------------------------------------------------------------- gas, one hub per zone (EUR/MWh GCV, daily)
@@ -490,8 +485,9 @@ def daily_gas_eur_gcv(years, be: str = "ztp") -> tuple[pd.DataFrame, pd.Series]:
 
 
 # ---------------------------------------------------------------- coal, oil (monthly)
-def worldbank_monthly(path: Path | None = None) -> pd.DataFrame:
-    """World Bank Pink Sheet monthly: coal_sa, coal_au (USD/t), brent (USD/bbl)."""
+def worldbank_monthly(year: int, path: Path | None = None) -> pd.DataFrame:
+    """World Bank Pink Sheet monthly: coal_sa, coal_au (USD/t), brent (USD/bbl); the last
+    prices are held to December of `year`."""
     if path is None:
         path = latest_file(RAW, "worldbank_cmo_historical_data_monthly*.xlsx")
     rows = read_xlsx_sheet(path, "Monthly Prices")
@@ -513,13 +509,13 @@ def worldbank_monthly(path: Path | None = None) -> pd.DataFrame:
     prices = pd.DataFrame.from_dict(out, orient="index").sort_index()
     held = {}
     for name, what in WORLD_BANK_NAMES.items():
-        held[name] = notes.hold_last_month(prices[name], what, this_december())
+        held[name] = notes.hold_last_month(prices[name], what, pd.Period(f"{year}-12", "M"))
     return pd.DataFrame(held)
 
 
-def coal_oil_eur_per_mwh_monthly() -> pd.DataFrame:
-    wb = worldbank_monthly()
-    usd = usd_per_eur_monthly()
+def coal_oil_eur_per_mwh_monthly(year: int) -> pd.DataFrame:
+    wb = worldbank_monthly(year)
+    usd = usd_per_eur_monthly(year)
     eur = wb.div(usd.reindex(wb.index), axis=0)
     return pd.DataFrame({"hard_coal": eur["coal_sa"] / COAL_MWH_PER_T,
                          "hard_coal_au": eur["coal_au"] / COAL_MWH_PER_T,
@@ -580,7 +576,7 @@ def hourly_prices(year: int, be_gas: str = "ztp", uk_carbon: str = "auction") ->
     start, end = f"{year - 1}-12-31", f"{year}-12-31"
     gas, _ = daily_gas_eur_gcv([year], be=be_gas)
     out = {f"gas_{z}": daily_to_hourly(gas[z] / GAS_NCV_PER_GCV, idx, True, f"gas {z}") for z in gas}
-    co = coal_oil_eur_per_mwh_monthly()
+    co = coal_oil_eur_per_mwh_monthly(year)
     out["hard_coal"] = monthly_to_hourly(co["hard_coal"], idx, "coal")
     out["oil"] = monthly_to_hourly(co["oil"], idx, "oil")
     out["lignite"] = pd.Series(LIGNITE_EUR_PER_MWH, index=idx)

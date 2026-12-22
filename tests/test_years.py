@@ -10,6 +10,7 @@ from entsoe.exceptions import NoMatchingDataError
 from price_signals import data_notes as notes
 from price_signals import dispatch_model as dm
 from price_signals import fuel_prices as fp
+from price_signals import pypsa_inputs as pin
 from price_signals import units as be
 from price_signals import zone_inputs as zi
 
@@ -194,3 +195,51 @@ def test_table_gets_a_year_only_once_it_is_over(tmp_path, monkeypatch):
     assert float(row["gen_mwh_2030"]) == 100.0 * count
     assert row["ets_t_2030"] == "1000"
     pd.testing.assert_frame_equal(after[before.columns], before)
+
+
+def sources_until(monkeypatch, end, neso_end):
+    """Every source of hours_with_data has values up to `end`, British demand up to `neso_end`."""
+    def series(index, last):
+        values = pd.Series(1.0, index=index)
+        values[index > pd.Timestamp(last, tz="Europe/Brussels")] = np.nan
+        return values
+    monkeypatch.setattr(zi, "gb_fuelhh", lambda year, index: (series(index, end).to_frame(), 0, 0))
+    monkeypatch.setattr(zi, "gb_neso", lambda year, index: series(index, neso_end).to_frame("nd"))
+    monkeypatch.setattr(zi, "entsoe_load", lambda zone, year, index: (series(index, end), 0))
+    monkeypatch.setattr(zi, "entsoe_generation", lambda zone, year, index: (series(index, end).to_frame(), {}, 0))
+    monkeypatch.setattr(zi, "entsoe_flow", lambda a, b, year, index: series(index, end))
+
+
+@pytest.mark.parametrize("year", [2020, 2040])
+def test_incomplete_year_stops_at_the_last_full_day_in_any_year(year, monkeypatch):
+    sources_until(monkeypatch, f"{year}-12-16 13:00", f"{year}-11-26 01:00")
+    idx, source = pin.hours_with_data(year)
+    assert idx[-1].tz_convert("Europe/Brussels") == pd.Timestamp(f"{year}-11-25 23:00", tz="Europe/Brussels")
+    table = pin.note_stop(notes.table(f"{year}-01-01", f"{year}-11-25"), year, idx, source)
+    assert table["warning"].tolist() == [
+        f"The run stops on 25 Nov {year}: British demand (NESO) has no full day after it."]
+
+
+def test_complete_year_keeps_all_hours_without_a_warning(monkeypatch):
+    sources_until(monkeypatch, "2023-12-31 23:00", "2023-12-31 23:00")
+    idx, source = pin.hours_with_data(2023)
+    assert len(idx) == 8760
+    assert len(pin.note_stop(notes.table("2023-01-01", "2023-12-31"), 2023, idx, source)) == 0
+
+
+def test_year_without_data_does_not_run(tmp_path, monkeypatch):
+    monkeypatch.setattr(zi, "GB_RAW", tmp_path)
+    with pytest.raises(pin.NoData, match="2040 cannot be built, a file is missing"):
+        pin.hours_with_data(2040)
+    sources_until(monkeypatch, "2040-01-01 05:00", "2040-01-01 05:00")
+    with pytest.raises(pin.NoData, match="no full day"):
+        pin.hours_with_data(2040)
+
+
+def test_monthly_prices_are_held_to_the_end_of_the_run_year(tmp_path):
+    path = tmp_path / "usd.csv"
+    path.write_text("TIME_PERIOD,OBS_VALUE\n2030-01,1.1\n2030-02,1.2\n")
+    rate = fp.usd_per_eur_monthly(2031, path)
+    assert str(rate.index[-1]) == "2031-12"
+    assert rate.iloc[-1] == 1.2
+    assert "using the last value, of February 2030" in notes.table("2031-01-01", "2031-12-31")["warning"].iloc[0]

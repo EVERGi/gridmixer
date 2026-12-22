@@ -16,7 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from price_signals import data_notes  # noqa: E402
-from price_signals.pypsa_inputs import build_year  # noqa: E402
+from price_signals.pypsa_inputs import NoData, build_year  # noqa: E402
 
 
 def save(df, path: Path, index: bool = True):
@@ -29,7 +29,10 @@ def save(df, path: Path, index: bool = True):
 def main(year: int):
     t0 = time.time()
     print(f"building PyPSA inputs for {year} ...", flush=True)
-    out = build_year(year)
+    try:
+        out = build_year(year)
+    except NoData as error:
+        sys.exit(str(error))
     target = ROOT / "data" / "pypsa_inputs" / str(year)
     for name, df in out.items():
         if name == "checks":

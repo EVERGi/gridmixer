@@ -37,8 +37,8 @@ build_year(year) returns a dict of DataFrames (written by scripts/build_pypsa_in
 - data_notes     one warning per period filled with a substitute (data_notes.py), to show
                  with the results; empty when every input came from its own source.
 
-Any year from 2018 (first year with a TTF price); the current year stops at the last full
-day that every zone has (hours_with_data).
+Any year from 2018 (first year with a TTF price); a year that is not complete stops at the
+last full day that every source has (hours_with_data).
 """
 from __future__ import annotations
 
@@ -127,18 +127,51 @@ def type_availability(cap: float, lost: pd.Series, observed: pd.Series) -> tuple
     return np.maximum(avail, observed), floor_binding
 
 
-def hours_with_data(year: int) -> pd.DatetimeIndex:
-    """The hours of `year`; for the current year, up to the last full day for which the
-    ENTSO-E load of the four zones and the two British files have data."""
+class NoData(Exception):
+    """A year that cannot be built, because its data are not there."""
+
+
+def hours_with_data(year: int) -> tuple[pd.DatetimeIndex, str]:
+    """The hours of `year` up to the last full day for which every source has data, and the
+    name of the source that ends first."""
     idx = fp.hourly_index(year)
-    if year < pd.Timestamp.now(tz=TZ).year:
-        return idx
-    ends = [zi.gb_fuelhh(year, idx)[0].iloc[:, 0].last_valid_index(),
-            zi.gb_neso(year, idx)["nd"].last_valid_index()]
-    for zone in ("BE", "FR", "NL", "DE_LU"):
-        ends.append(zi.entsoe_load(zone, year, idx)[0].last_valid_index())
-    last_day = min(ends).tz_convert(TZ).normalize()
-    return idx[idx < last_day]
+    ends = {}
+    try:
+        ends["British generation (Elexon)"] = zi.gb_fuelhh(year, idx)[0].iloc[:, 0].last_valid_index()
+        ends["British demand (NESO)"] = zi.gb_neso(year, idx)["nd"].last_valid_index()
+        for zone in ("BE", "FR", "NL", "DE_LU"):
+            ends[f"load of {zone} (ENTSO-E)"] = zi.entsoe_load(zone, year, idx)[0].last_valid_index()
+            generation = zi.entsoe_generation(zone, year, idx)[0].dropna(how="all")
+            ends[f"generation of {zone} (ENTSO-E)"] = generation.last_valid_index()
+        for a, b in zi.BORDERS:
+            if "GB" in (a, b):
+                continue    # gaps are filled from the British generation file
+            both = pd.concat([zi.entsoe_flow(a, b, year, idx), zi.entsoe_flow(b, a, year, idx)], axis=1)
+            ends[f"flow between {a} and {b} (ENTSO-E)"] = both.dropna(how="all").last_valid_index()
+    except FileNotFoundError as error:
+        raise NoData(f"{year} cannot be built, a file is missing: {error.filename or error}. "
+                     f"Run the download scripts for {year} first (see README).") from error
+    for name, end in ends.items():
+        if end is None:
+            raise NoData(f"{year} cannot be built: no {name} in {year}.")
+    first_to_end = min(ends, key=ends.get)
+    stop = (ends[first_to_end] + pd.Timedelta(hours=1)).tz_convert(TZ).normalize()
+    idx = idx[idx < stop]
+    if len(idx) == 0:
+        raise NoData(f"{year} cannot be built: no full day of {first_to_end} in {year}.")
+    return idx, first_to_end
+
+
+def note_stop(table: pd.DataFrame, year: int, idx: pd.DatetimeIndex, source: str) -> pd.DataFrame:
+    """The data notes, with a first line when the data stop before the end of the year."""
+    last_day = idx[-1].tz_convert(TZ).tz_localize(None).normalize()
+    if last_day == pd.Timestamp(f"{year}-12-31"):
+        return table
+    first_missing = last_day + pd.Timedelta(days=1)
+    line = {"what": source, "first_day": f"{first_missing:%Y-%m-%d}", "last_day": f"{year}-12-31",
+            "substitute": "none, the run stops",
+            "warning": f"The run stops on {last_day:%d %b %Y}: {source} has no full day after it."}
+    return pd.concat([pd.DataFrame([line]), table], ignore_index=True)
 
 
 def note_units(units: pd.DataFrame, capacity: pd.Series, year: int) -> None:
@@ -163,7 +196,7 @@ def note_units(units: pd.DataFrame, capacity: pd.Series, year: int) -> None:
 
 def build_year(year: int) -> dict[str, pd.DataFrame]:
     notes.NOTES.clear()
-    idx = hours_with_data(year)
+    idx, ends_first = hours_with_data(year)
     checks = []
 
     def chk(zone, item, value, unit="", note=""):
@@ -428,7 +461,8 @@ def build_year(year: int) -> dict[str, pd.DataFrame]:
             "p_max_cap7d": p_max_cap_df, "p_min_floor": p_min_df,
             **cost, "links": links, "link_p_max": link_p_max, "flows_observed": flows_df,
             "prices": prices, "da_prices_observed": da, "checks": pd.DataFrame(checks),
-            "data_notes": notes.table(f"{year - 1}-12-31", f"{idx[-1].tz_convert(TZ):%Y-%m-%d}")}
+            "data_notes": note_stop(notes.table(f"{year - 1}-12-31", f"{idx[-1].tz_convert(TZ):%Y-%m-%d}"),
+                                    year, idx, ends_first)}
 
 
 def _balance(load, fixed, disp_obs, modelled_net, boundary, fixed_renewable) -> pd.DataFrame:

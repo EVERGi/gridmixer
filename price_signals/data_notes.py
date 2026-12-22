@@ -68,7 +68,7 @@ def show(notes: pd.DataFrame) -> None:
     if len(notes) == 0:
         print("data notes: no substitutes used")
         return
-    print(f"data notes ({len(notes)} periods filled with a substitute):")
+    print(f"data notes ({len(notes)} warnings):")
     for warning in notes["warning"]:
         print(f"  {warning}")
 
