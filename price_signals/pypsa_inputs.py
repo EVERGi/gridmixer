@@ -141,7 +141,7 @@ def hours_with_data(year: int) -> pd.DatetimeIndex:
     return idx[idx < last_day]
 
 
-def note_units(units: pd.DataFrame, year: int) -> None:
+def note_units(units: pd.DataFrame, capacity: pd.Series, year: int) -> None:
     """Note the Belgian merit units whose emission rate or capacity in `year` is a
     substitute (units.load_units, dispatch_model.available_capacity)."""
     days = pd.date_range(f"{year}-01-01", f"{year}-12-31", freq="D")
@@ -153,7 +153,7 @@ def note_units(units: pd.DataFrame, year: int) -> None:
             else:
                 substitute = f"the rate of its DIW efficiency ({unit['ef_g_per_kwh']:.0f} g/kWh)"
             notes.note_gap(f"verified CO2 emissions of {unit['unit']} (EU registry)", days, substitute)
-        if pd.isna(unit[f"capacity_mw_{year}"]):
+        if pd.isna(capacity[unit["unit"]]):
             first = days[0]
             if pd.notna(unit["in_market_from"]):
                 first = max(first, pd.Timestamp(unit["in_market_from"]).tz_convert(None).normalize())
@@ -259,12 +259,13 @@ def build_year(year: int) -> dict[str, pd.DataFrame]:
     from price_signals import dispatch_model as dm
     units = load_units(year, method="measured")
     merit = units[units["role"] == "merit"].reset_index(drop=True)
-    note_units(merit, year)
+    be_capacity = dm.unit_capacity(year, merit)
+    note_units(merit, be_capacity, year)
     be_unit_gen = dm.load_unit_generation(year, merit).reindex(idx)
     if be_unit_gen.isna().any().any():
         chk("BE", "merit_unit_gen_missing_hours", int(be_unit_gen.isna().any(axis=1).sum()), "h", "set to 0")
         be_unit_gen = be_unit_gen.fillna(0.0)
-    be_avail = dm.available_capacity(merit, be_unit_gen, dm.load_outages(year), year)
+    be_avail = dm.available_capacity(merit, be_unit_gen, dm.load_outages(year), be_capacity)
     tr_be = zf.be_merit_tranches(merit)
     tranches.append(tr_be)
     for tid, u in zip(tr_be["id"], merit["unit"]):

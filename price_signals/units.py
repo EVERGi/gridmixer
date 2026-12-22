@@ -15,12 +15,14 @@ temp_phase3_log.md 5.28-5.30):
   year's ETS value is blank, the nearest year with one is used (of two equally
   near years, the earlier); DIW only if no year has one. Column `ef_basis` says
   which was used.
-
-Years: those of the table, 2017-2026 (2022 and 2023 typed from the sources, the
-others filled by scripts/build_be_units_years.py). load_units(year) returns the
-units with output that year (gen_mwh_<year> > 0).
 - "diw" (comparison / sensitivity): from the efficiency below.
 - "pglib" (comparison): PGLib-CO2 CCGT class, 362.1 g/kWh for every CCGT.
+
+Years: the table holds finished years only, 2017-2025 (2022 and 2023 typed from the
+sources, the others filled by scripts/build_be_units_years.py). load_units(year)
+returns the units with output that year: gen_mwh_<year> > 0 for a year of the table;
+for a later year, output in its downloaded ENTSO-E file, and the rate of the latest
+measured year. The capacities are in the ENTSO-E files (dispatch_model.unit_capacity).
 
 Derived here (not typed into the CSV, so they cannot drift from their source):
 - efficiency eta = DIW Data Documentation 72 (Egerer et al. 2014) Table 21
@@ -43,6 +45,7 @@ import pandas as pd
 from price_signals.emission_factors import PGLIB_CO2_FACTORS
 
 HERE = Path(__file__).parent
+DATA = HERE.parent / "data"
 UNITS_CSV = HERE / "be_units.csv"
 SOURCES_CSV = HERE / "be_units_sources.csv"
 
@@ -114,11 +117,27 @@ def measured_g_per_kwh(units: pd.DataFrame, year: int) -> pd.Series:
     return units[f"ets_t_{year}"] / generation * 1000.0
 
 
+def has_output(units: pd.DataFrame, year: int) -> list[bool]:
+    """Whether each unit has output in the ENTSO-E file of `year` (a year after the table)."""
+    g = pd.read_csv(DATA / f"entsoe_be_{year}_generation_per_plant.csv",
+                    header=[0, 1, 2], index_col=0)
+    g.columns = g.columns.get_level_values(0)
+    out = []
+    for columns in units["generation_columns"]:
+        total = 0.0
+        for column in columns:
+            if column in g.columns:
+                total += g[column].sum()
+        out.append(total > 0)
+    return out
+
+
 def load_units(year: int = 2023, method: str = "measured",
                eta_shift: float = 0.0) -> pd.DataFrame:
     """The unit list with derived columns.
 
-    year: one of YEARS (the run year: picks the measured rate and the units with output).
+    year: the run year (picks the measured rate and the units with output): one of YEARS,
+    or a later year whose ENTSO-E files are downloaded.
     method: "measured" (main), "diw" or "pglib" (see module docstring).
     eta_shift: added to every merit unit's DIW efficiency (e.g. +-0.02 or
     0.03 for the sensitivity in PLAN.md); used by method="diw" and by the
@@ -132,8 +151,8 @@ def load_units(year: int = 2023, method: str = "measured",
     Raises if a role is unknown, a merit unit has no commissioning year or
     source, or a cited source id is missing from be_units_sources.csv.
     """
-    if year not in YEARS:
-        raise ValueError(f"year must be one of {YEARS}, got {year}")
+    if year not in YEARS and year < max(YEARS):
+        raise ValueError(f"year must be one of {YEARS} or later, got {year}")
     if method not in METHODS:
         raise ValueError(f"method must be one of {sorted(METHODS)}, got {method!r}")
     units = pd.read_csv(UNITS_CSV, dtype={"eic": str})
@@ -145,7 +164,7 @@ def load_units(year: int = 2023, method: str = "measured",
     if units["eic"].duplicated().any():
         raise ValueError(f"duplicate EIC in {UNITS_CSV.name}")
 
-    for col in ("year_sources", "capacity_source", "operator_efficiency_source", "ets_source"):
+    for col in ("year_sources", "operator_efficiency_source", "ets_source"):
         for cell in units[col].dropna():
             missing = set(cell.split(";")) - set(sources.index)
             if missing:
@@ -175,7 +194,10 @@ def load_units(year: int = 2023, method: str = "measured",
         units["ef_g_per_kwh"] = np.where(merit, PGLIB_CO2_FACTORS["CCGT"], np.nan)
         units["ef_basis"] = np.where(merit, "pglib CCGT", "fixed")
     else:
-        rate = units[f"ef_measured_{year}"].copy()
+        if year in YEARS:
+            rate = units[f"ef_measured_{year}"].copy()
+        else:
+            rate = pd.Series(np.nan, index=units.index)
         basis = pd.Series(f"measured {year}", index=units.index)
         for other in nearest_first(year):
             blank = rate.isna() & units[f"ef_measured_{other}"].notna()
@@ -187,5 +209,8 @@ def load_units(year: int = 2023, method: str = "measured",
         basis[~merit] = "fixed"
         units["ef_g_per_kwh"] = rate
         units["ef_basis"] = basis
-    produced = units[f"gen_mwh_{year}"] > 0
+    if year in YEARS:
+        produced = units[f"gen_mwh_{year}"] > 0
+    else:
+        produced = has_output(units, year)
     return units[produced].reset_index(drop=True)

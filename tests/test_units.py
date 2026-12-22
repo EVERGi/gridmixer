@@ -57,9 +57,8 @@ def test_every_source_has_url_and_quote():
     assert src[["citation", "url", "accessed", "verbatim_quote"]].notna().all().all()
 
 
-# In ENTSO-E's list without any output in 2017-2026, so not in the table: Langerlo 1 and 2
-# (2017), Luminus Seraing 2.0 CCGT (2026)
-LISTED_WITHOUT_OUTPUT = {"22WLANGER0001694", "22WLANGER000171H", "22W20231024----8"}
+# In ENTSO-E's list without any output in 2017-2025, so not in the table: Langerlo 1 and 2 (2017)
+LISTED_WITHOUT_OUTPUT = {"22WLANGER0001694", "22WLANGER000171H"}
 
 
 @pytest.mark.parametrize("year", YEARS)
@@ -75,8 +74,6 @@ def test_matches_entsoe_files(year):
     # every non-nuclear/wind/storage ENTSO-E unit is in the table, or never ran
     for eic in thermal.eic:
         assert eic in set(table.eic) or eic in LISTED_WITHOUT_OUTPUT
-    merged = table.merge(thermal, on="eic")
-    assert (merged[f"capacity_mw_{year}"] == merged["capacity_mw"]).all()
     # a unit with output that year has its columns in that year's file
     gen_cols = set(pd.read_csv(gen_path, header=[0, 1, 2], nrows=0).columns.get_level_values(0))
     for cols in load_units(year).generation_columns:

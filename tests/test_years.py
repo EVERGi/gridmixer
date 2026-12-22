@@ -8,10 +8,13 @@ import pytest
 from entsoe.exceptions import NoMatchingDataError
 
 from price_signals import data_notes as notes
+from price_signals import dispatch_model as dm
 from price_signals import fuel_prices as fp
+from price_signals import units as be
 from price_signals import zone_inputs as zi
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import build_be_units_years as units_script  # noqa: E402
 import download_carbon_and_energymap as carbon_script  # noqa: E402
 import download_entsoe_neighbours as entsoe_script  # noqa: E402
 
@@ -140,3 +143,54 @@ def test_outages_are_asked_by_month_in_halves_near_the_limit_and_without_austria
     assert [zone for zone, _, _ in client.asked] == ["DE_AT_LU"] * 9 + ["DE_LU"] * 3
     before = table[table.index < entsoe_script.DE_LU_FROM]
     assert not before["production_resource_id"].str.startswith("14").any()
+
+
+def write_unit_files(folder, year, last_hour):
+    """ENTSO-E files with Drogenbos at 100 MW (in two series) and Flemalle at 0 MW."""
+    hours = pd.date_range(f"{year}-01-01", last_hour, freq="h", tz="Europe/Brussels").tz_convert("UTC")
+    names = ["DROGENBOS GT1", "DROGENBOS ST", "Flémalle CCGT"]
+    columns = pd.MultiIndex.from_tuples([(name, "Fossil Gas", "Actual Aggregated") for name in names])
+    table = pd.DataFrame([[60.0, 40.0, 0.0]] * len(hours), index=hours, columns=columns)
+    table.to_csv(folder / f"entsoe_be_{year}_generation_per_plant.csv")
+    pd.DataFrame({"eic": ["22WDROGEN0000863"] * 2, "production_type": "Fossil Gas", "capacity_mw": 465.0}).to_csv(
+        folder / f"entsoe_be_{year}_capacity_per_unit.csv")
+    return len(hours)
+
+
+def test_year_after_the_table_takes_its_units_from_the_entsoe_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(be, "DATA", tmp_path)
+    monkeypatch.setattr(dm, "DATA", tmp_path)
+    last = max(be.YEARS)
+    write_unit_files(tmp_path, last + 1, f"{last + 1}-02-01")
+    units = be.load_units(last + 1)
+    assert units["unit"].tolist() == ["DROGENBOS TGV"]
+    assert units["ef_basis"].tolist() == [f"measured {last} (ETS {last + 1} blank)"]
+    assert units["ef_g_per_kwh"].tolist() == units[f"ef_measured_{last}"].tolist()
+
+
+def test_capacity_comes_from_the_entsoe_list(tmp_path, monkeypatch):
+    monkeypatch.setattr(dm, "DATA", tmp_path)
+    write_unit_files(tmp_path, 2023, "2023-01-02")
+    capacity = dm.unit_capacity(2023, be.load_units(2023))
+    assert capacity["DROGENBOS TGV"] == 465.0
+    assert np.isnan(capacity["T-power Beringen"])
+
+
+def test_table_gets_a_year_only_once_it_is_over(tmp_path, monkeypatch):
+    before = pd.read_csv(be.UNITS_CSV, dtype=str, keep_default_na=False)
+    table = tmp_path / "be_units.csv"
+    before.to_csv(table, index=False)
+    monkeypatch.setattr(units_script, "ROOT", tmp_path)
+    monkeypatch.setattr(units_script, "DATA", tmp_path)
+    monkeypatch.setattr(units_script, "UNITS_CSV", table)
+    monkeypatch.setattr(units_script, "registry_emissions", lambda years: {"VLE08": {2030: 1000.0}})
+    write_unit_files(tmp_path, 2030, "2030-12-30 23:00")
+    units_script.main([])
+    pd.testing.assert_frame_equal(pd.read_csv(table, dtype=str, keep_default_na=False), before)
+    count = write_unit_files(tmp_path, 2030, "2030-12-31 23:00")
+    units_script.main([])
+    after = pd.read_csv(table, dtype=str, keep_default_na=False)
+    row = after.set_index("unit").loc["DROGENBOS TGV"]
+    assert float(row["gen_mwh_2030"]) == 100.0 * count
+    assert row["ets_t_2030"] == "1000"
+    pd.testing.assert_frame_equal(after[before.columns], before)

@@ -133,11 +133,20 @@ def lost_capacity(outages: pd.DataFrame, eics: list[str], index: pd.DatetimeInde
     return out
 
 
+def unit_capacity(year: int, units: pd.DataFrame) -> pd.Series:
+    """MW per unit (index = unit names) in that year's ENTSO-E capacity list; NaN when the
+    unit is not in it."""
+    listed = pd.read_csv(DATA / f"entsoe_be_{year}_capacity_per_unit.csv", dtype={"eic": str})
+    listed = listed.drop_duplicates("eic", keep="last")   # the 2017 list repeats some units
+    mw = listed.set_index("eic")["capacity_mw"].reindex(units["eic"])
+    return pd.Series(mw.to_numpy(float), index=list(units["unit"]))
+
+
 def available_capacity(units: pd.DataFrame, gen: pd.DataFrame, outages: pd.DataFrame,
-                       year: int) -> pd.DataFrame:
-    """Hourly available MW per merit unit (columns = unit names). A unit missing from that
-    year's ENTSO-E capacity list gets its highest output; none before in_market_from."""
-    listed = units[f"capacity_mw_{year}"].fillna(0.0).to_numpy()
+                       capacity: pd.Series) -> pd.DataFrame:
+    """Hourly available MW per merit unit (columns = unit names). capacity: unit_capacity of
+    the year; a unit without one gets its highest output; none before in_market_from."""
+    listed = capacity[units["unit"]].fillna(0.0).to_numpy()
     cap = np.maximum(listed, gen[units["unit"]].max().to_numpy())
     lost = lost_capacity(outages, list(units["eic"]), gen.index)
     avail = np.clip(cap[None, :] - lost.to_numpy(), 0.0, cap[None, :])
@@ -171,7 +180,7 @@ def run_year(year: int, method: str = "measured", extra_load_mw: pd.Series | Non
     units_all = load_units(year, method=method, eta_shift=eta_shift)
     merit = units_all[units_all["role"] == "merit"].reset_index(drop=True)
     gen = load_unit_generation(year, merit)
-    avail = available_capacity(merit, gen, load_outages(year), year)
+    avail = available_capacity(merit, gen, load_outages(year), unit_capacity(year, merit))
     demand = gen.sum(axis=1)
     if extra_load_mw is not None:
         demand = demand + extra_load_mw.reindex(demand.index).fillna(0.0)

@@ -51,7 +51,7 @@ The current year stops at the last full day that every zone has. Downloads that 
 
 **Missing data.** Days and hours that a source does not cover take a substitute (for example the Dutch gas price where the Belgian one is missing, or the last known coal price). Each substitute is a warning, printed by the build and the run, and saved in `data/pypsa_inputs/<year>/data_notes.csv` and next to the results. Show these warnings with the results.
 
-**A new year.** The Belgian power plants are in `price_signals/be_units.csv`, from 2017 to 2026. `python scripts/build_be_units_years.py --download` adds the columns of the years that have been downloaded.
+**A new year.** `price_signals/be_units.csv` lists the Belgian power plants, with their yearly energy and CO2 emissions for finished years (2017 to 2025). The current year runs without an update: its plants and capacities come from the ENTSO-E files, and its emission rates from the latest measured year. Once a year is over and its files are downloaded again, `python scripts/build_be_units_years.py --download` adds it. The EU publishes the emissions of a year in the following April: run the script again then.
 
 The run options `--anchor`, `--maxbex` and `--np-box` also need `scripts/download_elia.py 2023`, `scripts/download_be_scheduled_exchanges.py 2023 2023`, `scripts/download_jao_maxbex.py 2023` and `scripts/download_jao_minmax_np.py 2023`; the JAO data exist from 2022. `python -m experiments.phase3_run_pypsa --help` lists all options.
 
