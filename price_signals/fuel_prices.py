@@ -90,15 +90,10 @@ WORLD_BANK_NAMES = {"coal_sa": "South African coal price (World Bank)",
                     "coal_au": "Australian coal price (World Bank)",
                     "brent": "Brent oil price (World Bank)"}
 DAYS_BEFORE_FIRST_TTF = 7
-# The model needs a price for every day of the year, but these sources do not publish every day.
-# The limits say how many days without a new price are normal at the end of the year:
-# up to the limit, the last price is kept without a warning; beyond it, prices are missing
-# and a warning is given. Example for the EU auctions (limit of 21 days):
-#   last price on 15 December: 16 days without a price until 31 December, normal;
-#   last price on 1 December: 30 days without a price until 31 December, warning.
-FIXING_GAP_DAYS = 4        # ECB exchange rates: none on weekends and holidays
-EU_AUCTION_GAP_DAYS = 21   # EU auctions: none after mid-December (last one on 14 to 20 December)
-UK_AUCTION_GAP_DAYS = 28   # UK auctions: every 2 weeks, 4 weeks around New Year
+# Normal number of days without a new price at the end of a year: a warning only beyond it
+FIXING_GAP_DAYS = 4        # ECB exchange rates: weekends and holidays
+EU_AUCTION_GAP_DAYS = 21   # EU auctions: none after mid-December
+UK_AUCTION_GAP_DAYS = 28   # UK auctions: 4 weeks around New Year
 
 ZTP_SWITCH = pd.Timestamp("2022-12-12")   # Energy Map date convention changes here (5.73)
 ZTP_GAP = (pd.Timestamp("2022-01-20"), pd.Timestamp("2022-02-28"))
