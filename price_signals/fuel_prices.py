@@ -23,14 +23,25 @@ Decisions (temp_phase3_log.md 5.68-5.81):
 - Oil: World Bank "Crude oil, Brent" USD/bbl, / 1.603 MWh/bbl (IPCC crude NCV 42.3 GJ/t,
   7.33 bbl/t).
 - Lignite 3.10, uranium 3.00 EUR/MWh_th constant (DIW DD92 Table 7; user, 15 Nov).
-- Carbon: EU = EEX daily EUA auction price, each held until the next auction; 1-9 Jan
-  2022 (before the first 2022 auction) back-filled with the 10 Jan price. GB = UK ETS
+- Carbon: EU = EEX daily EUA auction price, each held until the next auction. GB = UK ETS
   auction clearing price held until the next auction (main) or the official monthly
   average of the December UKA futures (sensitivity), plus Carbon Price Support at HMRC's
   per-fuel rates, GBP -> EUR at the ECB daily rate.
 
 All prices are mapped onto the model's hourly UTC index by the Brussels local date (gas:
-by gas day). Nothing here downloads; raw files come from scripts/download_*.py.
+by gas day). Nothing here downloads; raw files come from scripts/download_*.py, and the
+readers take the newest file of each source.
+
+Days and months that a source does not cover take a substitute, noted for the results
+(data_notes.py):
+- gas: a hub without a price takes the TTF of the same day (ZTP before 15 Dec 2020, PEG
+  before Nov 2018, THE before Oct 2021, any hub after its last day); TTF keeps its last price
+  after its last day, and its first price (2 Jan 2018) up to 7 days before it;
+- coal, oil, exchange rates and the EU carbon price: the last value;
+- UK carbon price after the last auction in the reports: the monthly average of the Cost
+  Containment Mechanism, then its last value; before the first UK auction (19 May 2021): the
+  EU auction price in GBP (GB was in the EU ETS until 2020).
+There is no TTF price before 2018, so no year before 2018 can be built.
 """
 from __future__ import annotations
 
@@ -41,6 +52,8 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+
+from price_signals import data_notes as notes
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data"
@@ -69,6 +82,18 @@ IPCC_T_CO2_PER_MWH = {           # IPCC 2006 Vol. 2 Ch. 2 Table 2.2, kg/TJ NCV x
     "oil": 74_100 * 3.6e-6,      # gas/diesel oil
     "nuclear": 0.0,
 }
+TTF_NAME = "Dutch gas price (TTF, Gasradar)"
+OTHER_HUBS = {"BE": "Belgian gas price (ZTP)", "FR": "French gas price (PEG, NaTran)",
+              "DE_LU": "German gas price (THE)", "GB": "British gas price (SAP, ONS)"}
+WORLD_BANK_NAMES = {"coal_sa": "South African coal price (World Bank)",
+                    "coal_au": "Australian coal price (World Bank)",
+                    "brent": "Brent oil price (World Bank)"}
+DAYS_BEFORE_FIRST_TTF = 7
+# Normal number of days without a new price at the end of a year: a warning only beyond it
+FIXING_GAP_DAYS = 4        # ECB exchange rates: weekends and holidays
+EU_AUCTION_GAP_DAYS = 21   # EU auctions: none after mid-December
+UK_AUCTION_GAP_DAYS = 28   # UK auctions: 4 weeks around New Year
+
 ZTP_SWITCH = pd.Timestamp("2022-12-12")   # Energy Map date convention changes here (5.73)
 ZTP_GAP = (pd.Timestamp("2022-01-20"), pd.Timestamp("2022-02-28"))
 ZTP_WAYBACK = (pd.Timestamp("2022-12-08"), pd.Timestamp("2023-01-23"))
@@ -110,6 +135,26 @@ def monthly_to_hourly(monthly: pd.Series, index: pd.DatetimeIndex, what: str) ->
     if np.isnan(vals).any():
         raise ValueError(f"{what}: no value for month(s) {sorted(set(months[np.isnan(vals)].astype(str)))}")
     return pd.Series(vals, index=index, name=what)
+
+
+# ---------------------------------------------------------------- files
+def latest_file(folder: Path, pattern: str) -> Path:
+    """The last file matching `pattern` by name (dated names: the newest release)."""
+    files = sorted(folder.glob(pattern))
+    if len(files) == 0:
+        raise FileNotFoundError(f"no file {folder / pattern}")
+    return files[-1]
+
+
+def all_csv(folder: Path, pattern: str, date_column: str) -> pd.DataFrame:
+    """All CSV files matching `pattern`, stacked; a date in several files keeps the row of
+    the file that comes last by name."""
+    files = sorted(folder.glob(pattern))
+    if len(files) == 0:
+        raise FileNotFoundError(f"no file {folder / pattern}")
+    tables = [pd.read_csv(f, parse_dates=[date_column]) for f in files]
+    table = pd.concat(tables).drop_duplicates(subset=date_column, keep="last")
+    return table.sort_values(date_column)
 
 
 def step_daily(points: pd.Series, start: str, end: str, backfill_days: int = 0) -> pd.Series:
@@ -167,29 +212,47 @@ def _ecb(path: Path) -> pd.Series:
     return e.set_index("TIME_PERIOD")["OBS_VALUE"].astype(float)
 
 
-def gbp_per_eur_daily(start: str, end: str, path: Path = RAW / "ecb_exr_gbp_per_eur_daily.csv") -> pd.Series:
+def gbp_per_eur_daily(start: str, end: str, path: Path | None = None) -> pd.Series:
     """ECB reference rate GBP per EUR on every calendar day (weekends/holidays: last fixing)."""
+    if path is None:
+        path = latest_file(RAW, "ecb_exr_gbp_per_eur_daily*.csv")
     s = _ecb(path)
     s.index = pd.to_datetime(s.index)
-    return step_daily(s, start, end)
+    out = step_daily(s, start, end)
+    note_held(out, s.index.max(), FIXING_GAP_DAYS, "GBP exchange rate (ECB)", "fixing")
+    return out
 
 
-def usd_per_eur_monthly(path: Path = RAW / "ecb_exr_usd_per_eur_monthly.csv") -> pd.Series:
+def note_held(daily: pd.Series, last: pd.Timestamp, normal_gap_days: int, what: str, event: str) -> None:
+    """Note the days after the last event of a step_daily series, once they exceed the
+    normal pause between two events."""
+    notes.note_gap(what, daily.index[daily.index > last], f"the last {event}, of {last:%d %b %Y}",
+                   normal_gap_days)
+
+
+def usd_per_eur_monthly(year: int, path: Path | None = None) -> pd.Series:
+    """ECB reference rate USD per EUR, monthly average; the last one is held to December of `year`."""
+    if path is None:
+        path = latest_file(RAW, "ecb_exr_usd_per_eur_monthly*.csv")
     s = _ecb(path)
     s.index = pd.PeriodIndex(s.index, freq="M")
-    return s
+    return notes.hold_last_month(s, "USD exchange rate (ECB)", pd.Period(f"{year}-12", "M"))
 
 
 # ---------------------------------------------------------------- gas, one hub per zone (EUR/MWh GCV, daily)
 def gas_the(years) -> pd.Series:
+    """THE VTP daily average price; years without a file (before 2021) stay empty."""
     parts = []
     for y in years:
-        root = ET.parse(GAS / f"the_prices_energy_imbalance_{y}.xml").getroot()
+        path = GAS / f"the_prices_energy_imbalance_{y}.xml"
+        if not path.exists():
+            continue
+        root = ET.parse(path).getroot()
         for e in root:
             if e.findtext("Unit") != "EUR/MWh":
                 raise ValueError(f"THE {y}: unit {e.findtext('Unit')!r}")
             parts.append((pd.Timestamp(e.findtext("Gasday")[:10]), float(e.findtext("VTPDailyAveragePrice"))))
-    s = pd.Series(dict(parts)).sort_index()
+    s = pd.Series(dict(parts), dtype=float).sort_index()
     return s.rename("DE_LU")
 
 
@@ -210,9 +273,14 @@ def gas_peg(directory: Path = GAS / "natran_peg_trf") -> pd.Series:
     return pd.Series(out).sort_index().rename("FR")
 
 
-def gas_sap_gbp(path: Path = GAS / "ons_sap_2024_edition.xlsx") -> pd.Series:
+def gas_sap_gbp(path: Path | None = None) -> pd.Series:
     """ONS daily SAP, GBP/MWh (GCV); the sheet holds p/kWh with Excel serial dates."""
-    rows = read_xlsx_sheet(path, "Table 1 Daily SAP of Gas")
+    if path is None:
+        path = latest_file(GAS, "ons_sap_*_edition.xlsx")
+    try:
+        rows = read_xlsx_sheet(path, "Table 1 Daily SAP of Gas")
+    except ValueError:
+        rows = read_xlsx_sheet(path, "1.Daily SAP Gas")   # name since the 2025 edition
     hdr = next(i for i, r in enumerate(rows) if r.get("A") == "Date")
     if rows[hdr].get("B") != "SAP actual day":
         raise ValueError(f"unexpected ONS header {rows[hdr]}")
@@ -226,7 +294,9 @@ def gas_sap_gbp(path: Path = GAS / "ons_sap_2024_edition.xlsx") -> pd.Series:
     return pd.Series(out).sort_index().rename("GB_gbp")
 
 
-def gas_ttf(path: Path = GAS / "gasradar_gasprijs_per_dag.csv") -> pd.Series:
+def gas_ttf(path: Path | None = None) -> pd.Series:
+    if path is None:
+        path = latest_file(GAS, "gasradar_gasprijs_per_dag*.csv")
     g = pd.read_csv(path)
     return pd.Series(g["eur_per_mwh"].to_numpy(float), index=pd.to_datetime(g["gasdag"])).rename("NL")
 
@@ -403,12 +473,22 @@ def daily_gas_eur_gcv(years, be: str = "ztp") -> tuple[pd.DataFrame, pd.Series]:
     df = pd.DataFrame({"BE": ztp if be == "ztp" else gas_ttf().reindex(days),
                        "FR": gas_peg().reindex(days), "NL": gas_ttf().reindex(days),
                        "DE_LU": gas_the(years).reindex(days), "GB": gb.to_numpy()}, index=days)
+    df["NL"] = notes.hold_last(df["NL"], TTF_NAME)
+    df["NL"] = notes.hold_first(df["NL"], TTF_NAME, DAYS_BEFORE_FIRST_TTF)
+    if be == "ttf":
+        df["BE"] = df["NL"]
+    src[df["BE"].isna() & df["NL"].notna()] = "ttf_substitute"
+    for zone, what in OTHER_HUBS.items():
+        df[zone] = notes.fill_from(df[zone], df["NL"], what, "the Dutch TTF price of the same day")
     return df, src
 
 
 # ---------------------------------------------------------------- coal, oil (monthly)
-def worldbank_monthly(path: Path = RAW / "worldbank_cmo_historical_data_monthly.xlsx") -> pd.DataFrame:
-    """World Bank Pink Sheet monthly: coal_sa, coal_au (USD/t), brent (USD/bbl)."""
+def worldbank_monthly(year: int, path: Path | None = None) -> pd.DataFrame:
+    """World Bank Pink Sheet monthly: coal_sa, coal_au (USD/t), brent (USD/bbl); the last
+    prices are held to December of `year`."""
+    if path is None:
+        path = latest_file(RAW, "worldbank_cmo_historical_data_monthly*.xlsx")
     rows = read_xlsx_sheet(path, "Monthly Prices")
     hdr = next(r for r in rows if (r.get("B") or "").startswith("Crude oil"))
     want = {"Coal, South African": "coal_sa", "Coal, Australian": "coal_au", "Crude oil, Brent": "brent"}
@@ -425,12 +505,16 @@ def worldbank_monthly(path: Path = RAW / "worldbank_cmo_historical_data_monthly.
         if m:
             out[pd.Period(f"{m[1]}-{m[2]}", "M")] = {k: pd.to_numeric(r.get(c), errors="coerce")
                                                      for k, c in cols.items()}
-    return pd.DataFrame.from_dict(out, orient="index").sort_index()
+    prices = pd.DataFrame.from_dict(out, orient="index").sort_index()
+    held = {}
+    for name, what in WORLD_BANK_NAMES.items():
+        held[name] = notes.hold_last_month(prices[name], what, pd.Period(f"{year}-12", "M"))
+    return pd.DataFrame(held)
 
 
-def coal_oil_eur_per_mwh_monthly() -> pd.DataFrame:
-    wb = worldbank_monthly()
-    usd = usd_per_eur_monthly()
+def coal_oil_eur_per_mwh_monthly(year: int) -> pd.DataFrame:
+    wb = worldbank_monthly(year)
+    usd = usd_per_eur_monthly(year)
     eur = wb.div(usd.reindex(wb.index), axis=0)
     return pd.DataFrame({"hard_coal": eur["coal_sa"] / COAL_MWH_PER_T,
                          "hard_coal_au": eur["coal_au"] / COAL_MWH_PER_T,
@@ -438,23 +522,39 @@ def coal_oil_eur_per_mwh_monthly() -> pd.DataFrame:
 
 
 # ---------------------------------------------------------------- carbon (EUR/t, daily)
-def eua_daily(start: str, end: str, path: Path = PRICES / "eex_eua_auction_daily_2022_2023.csv") -> pd.Series:
-    e = pd.read_csv(path, parse_dates=["date"]).set_index("date")["eua_auction_price_eur_per_t"]
-    # back-fill: no auction before 10 Jan 2022 in the file (5.81 decision)
-    return step_daily(e, start, end, backfill_days=31)
+def eua_daily(start: str, end: str) -> pd.Series:
+    """EU auction price, EUR/t, held until the next auction."""
+    e = all_csv(PRICES, "eex_eua_auction_daily_*.csv", "date").set_index("date")["eua_auction_price_eur_per_t"]
+    out = step_daily(e, start, end)
+    note_held(out, e.index.max(), EU_AUCTION_GAP_DAYS, "EU carbon price (EEX auctions)", "auction price")
+    return out
+
+
+def _ccm_daily(days: pd.DatetimeIndex) -> pd.Series:
+    """Monthly average UK allowance price of the Cost Containment Mechanism, GBP/t, per day."""
+    m = all_csv(PRICES, "uk_ets_ccm_monthly_avg_*.csv", "month")
+    s = pd.Series(m["ccm_monthly_avg_gbp_per_t"].to_numpy(float), index=pd.PeriodIndex(m["month"], freq="M"))
+    return pd.Series(days.to_period("M").map(s).to_numpy(float), index=days)
 
 
 def uka_gbp_daily(start: str, end: str, variant: str = "auction") -> pd.Series:
     """UK ETS price, GBP/t: "auction" (main, step) or "ccm_monthly" (sensitivity)."""
     days = pd.date_range(start, end, freq="D")
     if variant == "auction":
-        a = pd.read_csv(PRICES / "uk_ets_auctions_2021_2023.csv", parse_dates=["auction_date"])
-        return step_daily(a.set_index("auction_date")["clearing_price_gbp_per_t"], start, end)
-    if variant == "ccm_monthly":
-        m = pd.read_csv(PRICES / "uk_ets_ccm_monthly_avg_2021_2023.csv")
-        s = pd.Series(m["ccm_monthly_avg_gbp_per_t"].to_numpy(float), index=pd.PeriodIndex(m["month"], freq="M"))
-        return pd.Series(days.to_period("M").map(s).to_numpy(float), index=days)
-    raise ValueError(f"variant must be 'auction' or 'ccm_monthly', got {variant!r}")
+        a = all_csv(PRICES, "uk_ets_auctions_*.csv", "auction_date").set_index("auction_date")
+        out = step_daily(a["clearing_price_gbp_per_t"], start, end)
+        if days.max() > a.index.max() + pd.Timedelta(days=UK_AUCTION_GAP_DAYS):
+            out[days > a.index.max()] = np.nan
+            out = notes.fill_from(out, _ccm_daily(days), "UK carbon auction price (UK ETS Authority reports)",
+                                  "the monthly average UK allowance price of the Cost Containment Mechanism")
+    elif variant == "ccm_monthly":
+        out = _ccm_daily(days)
+    else:
+        raise ValueError(f"variant must be 'auction' or 'ccm_monthly', got {variant!r}")
+    out = notes.hold_last(out, "UK carbon price (UK ETS)")
+    eu_in_gbp = eua_daily(start, end) * gbp_per_eur_daily(start, end)
+    return notes.fill_from(out, eu_in_gbp, "UK ETS carbon price (first UK auction on 19 May 2021)",
+                           "the EU auction price in GBP (GB was in the EU ETS until 2020)")
 
 
 def cps_gbp_per_mwh_th() -> dict[str, float]:
@@ -475,7 +575,7 @@ def hourly_prices(year: int, be_gas: str = "ztp", uk_carbon: str = "auction") ->
     start, end = f"{year - 1}-12-31", f"{year}-12-31"
     gas, _ = daily_gas_eur_gcv([year], be=be_gas)
     out = {f"gas_{z}": daily_to_hourly(gas[z] / GAS_NCV_PER_GCV, idx, True, f"gas {z}") for z in gas}
-    co = coal_oil_eur_per_mwh_monthly()
+    co = coal_oil_eur_per_mwh_monthly(year)
     out["hard_coal"] = monthly_to_hourly(co["hard_coal"], idx, "coal")
     out["oil"] = monthly_to_hourly(co["oil"], idx, "oil")
     out["lignite"] = pd.Series(LIGNITE_EUR_PER_MWH, index=idx)

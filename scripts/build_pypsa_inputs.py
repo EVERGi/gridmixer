@@ -1,7 +1,6 @@
 """Build the hourly inputs of the 5-zone PyPSA model (PLAN.md Phase 3 (c), WP2 + WP3).
 
-    python scripts/build_pypsa_inputs.py 2022
-    python scripts/build_pypsa_inputs.py 2023
+    python scripts/build_pypsa_inputs.py 2023      # any year from 2018
 
 Reads only local files (data/, data/raw/, data/prices/; nothing is downloaded) and writes
     data/pypsa_inputs/{year}/<name>.csv        (one file per table of
@@ -16,7 +15,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from price_signals.pypsa_inputs import build_year  # noqa: E402
+from price_signals import data_notes  # noqa: E402
+from price_signals.pypsa_inputs import NoData, build_year  # noqa: E402
 
 
 def save(df, path: Path, index: bool = True):
@@ -29,12 +29,15 @@ def save(df, path: Path, index: bool = True):
 def main(year: int):
     t0 = time.time()
     print(f"building PyPSA inputs for {year} ...", flush=True)
-    out = build_year(year)
+    try:
+        out = build_year(year)
+    except NoData as error:
+        sys.exit(str(error))
     target = ROOT / "data" / "pypsa_inputs" / str(year)
     for name, df in out.items():
         if name == "checks":
             continue
-        save(df, target / f"{name}.csv", index=name not in ("tranches", "links"))
+        save(df, target / f"{name}.csv", index=name not in ("tranches", "links", "data_notes"))
         print(f"  saved {target / (name + '.csv')} {df.shape}")
     checks = out["checks"]
     save(checks, ROOT / "results" / "phase3" / f"pypsa_inputs_check_{year}.csv", index=False)
@@ -46,6 +49,8 @@ def main(year: int):
     if len(flags):
         print("\nFLAGGED:")
         print(flags.to_string(index=False))
+    print()
+    data_notes.show(out["data_notes"])
     print(f"\ndone in {time.time() - t0:.0f} s")
 
 

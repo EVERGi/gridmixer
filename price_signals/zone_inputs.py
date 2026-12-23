@@ -42,7 +42,8 @@ ENTSOE_NEIGHBOURS = {
     "DE_LU": ["AT", "BE", "CH", "CZ", "DK_1", "DK_2", "FR", "NO_2", "NL", "PL", "SE_4"],
 }
 # Elexon FUELHH interconnector columns -> counterpart zone (None = boundary)
-GB_INTERCONNECTORS = {"INTFR": "FR", "INTIFA2": "FR", "INTELEC": "FR", "INTNEM": "BE",
+# (INTELE: misspelt INTELEC, in 2021 only and always 0)
+GB_INTERCONNECTORS = {"INTFR": "FR", "INTIFA2": "FR", "INTELEC": "FR", "INTELE": "FR", "INTNEM": "BE",
                       "INTNED": "NL", "INTIRL": None, "INTEW": None, "INTNSL": None,
                       "INTVKL": None, "INTGRNL": None}
 # dispatchable ENTSO-E production types -> fuel key (everything else: fixed at observed)
@@ -168,7 +169,7 @@ def entsoe_flow(a: str, b: str, year: int, index: pd.DatetimeIndex) -> pd.Series
         s = pd.read_csv(DATA / f"entsoe_be_{year}_imports.csv", index_col=0)[a]
     else:
         raise FileNotFoundError(f"no flow file for {a} -> {b} {year}")
-    return to_hourly(s, index).rename(f"{a}->{b}")
+    return to_hourly(s.astype(float), index).rename(f"{a}->{b}")   # an empty file reads as text
 
 
 def entsoe_outages(zone: str, year: int) -> pd.DataFrame:
@@ -215,13 +216,17 @@ def settlement_to_utc(day, period) -> pd.DatetimeIndex:
 
 
 def _neso_dates(s: pd.Series) -> pd.Series:
-    """NESO writes '01-JAN-2022' in one file and '01-Apr-23' in another: pick the format
-    by the length of the year part (a 4-digit format would read '23' as year 23)."""
+    """NESO writes '01-JAN-2022' in one file, '01-Apr-23' in another and '2025-01-01' since
+    2025: pick the format by the length of the first and last parts (a 4-digit format would
+    read '23' as year 23)."""
     s = s.astype(str).str.strip()
+    iso = s.str.split("-").str[0].str.len() == 4
     four = s.str.split("-").str[-1].str.len() == 4
     out = pd.Series(pd.NaT, index=s.index, dtype="datetime64[ns]")
     out[four] = pd.to_datetime(s[four], format="%d-%b-%Y", errors="coerce")
-    out[~four] = pd.to_datetime(s[~four], format="%d-%b-%y", errors="coerce")
+    out[iso] = pd.to_datetime(s[iso], format="%Y-%m-%d", errors="coerce")
+    two = ~four & ~iso
+    out[two] = pd.to_datetime(s[two], format="%d-%b-%y", errors="coerce")
     return out
 
 
@@ -286,6 +291,7 @@ def gb_remit_segments(notices: pd.DataFrame) -> pd.DataFrame:
     s = pd.DataFrame(out, columns=["unit", "plant_type", "start", "end", "lost_mw"])
     s["start"], s["end"] = pd.to_datetime(s["start"], utc=True), pd.to_datetime(s["end"], utc=True)
     s["lost_mw"] = pd.to_numeric(s["lost_mw"], errors="coerce").clip(lower=0)
+    s = s[s["start"] >= pd.Timestamp("2000-01-01", tz="UTC")]   # one notice is dated 1020
     return s.dropna(subset=["lost_mw", "start", "end"])
 
 

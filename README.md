@@ -1,6 +1,6 @@
 # gridmixer
 
-Hourly dispatch model of Belgium and its neighbours (France, the Netherlands, Germany-Luxembourg and Great Britain) in [PyPSA](https://pypsa.org), built from public data: one node per bidding zone, linked by the cross-border connections. Written for 2022 and 2023.
+Hourly dispatch model of Belgium and its neighbours (France, the Netherlands, Germany-Luxembourg and Great Britain) in [PyPSA](https://pypsa.org), built from public data: one node per bidding zone, linked by the cross-border connections. Any year from 2018.
 
 ## Installation
 
@@ -24,7 +24,7 @@ Two sources need a key:
 
 - **Energy Map** (`download_carbon_and_energymap.py --energymap`, EEX gas hub spot prices): create an account on [Energy Map](https://energy-map.info) and pass its API key in the environment variable `ENERGYMAP_TOKEN`. The API allows 10 calls per month; the script makes one call per run and at most one per day.
 
-The other sources need no key: Elia Open Data, JAO, Elexon and NESO (Great Britain), World Bank, ECB, EEX, Trading Hub Europe, NaTran, ONS, Gasradar, the UK ETS Authority, DESNZ, NISRA, euets.info and powerplantmatching.
+The other sources need no key: Elia Open Data, JAO, Elexon and NESO (Great Britain), World Bank, ECB, EEX, Trading Hub Europe, NaTran, ONS, Gasradar, the UK ETS Authority and powerplantmatching.
 
 ## Usage
 
@@ -42,11 +42,14 @@ ENERGYMAP_TOKEN=<your key> python scripts/download_carbon_and_energymap.py --ene
 
 python scripts/build_pypsa_inputs.py 2023
 python -m experiments.phase3_run_pypsa 2023
-python -m experiments.phase3_validate_pypsa
+python -m experiments.phase3_validate_pypsa 2023
 ```
 
-`download_carbon_and_energymap.py` reads PDF reports with `pdftotext` (package `poppler-utils`), and comes after the two scripts above it because it uses their files. The Internet Archive no longer serves the EEX file with the Belgian gas price of 8 December 2022 to 23 January 2023: the script rebuilds it, with 42 days from the EEX index and 5 days (8 to 12 December 2022) from the Dutch price plus the interpolated price difference.
+The scripts also need `pdftotext` (package `poppler-utils`).
 
-The run options `--anchor`, `--maxbex` and `--np-box` also need `scripts/download_elia.py 2023`, `scripts/download_be_scheduled_exchanges.py 2023 2023`, `scripts/download_jao_maxbex.py 2023` and `scripts/download_jao_minmax_np.py 2023`; `python -m experiments.phase3_run_pypsa --help` lists all options.
+- Files that already exist are not downloaded again: delete them to fetch newer data.
+- A year that is not complete stops at its last full day of data.
+- Missing data are replaced by a substitute, with a warning in `<year>_data_notes.csv`, next to the results.
+- The run options `--anchor`, `--maxbex` and `--np-box` need the Elia, scheduled exchanges and JAO download scripts as well. `python -m experiments.phase3_run_pypsa --help` lists all options.
 
 Tests: `uv run pytest`.

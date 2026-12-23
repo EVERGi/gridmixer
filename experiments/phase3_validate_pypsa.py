@@ -1,14 +1,16 @@
 """WP5 validation of the 5-zone PyPSA model: gate G2 (PLAN.md Phase 3 option (c);
 thresholds frozen 17 Nov, temp_phase3_log.md 5.94-5.95; metrics price_signals/pypsa_validation.py).
 
-    python -u -m experiments.phase3_validate_pypsa
+    python -u -m experiments.phase3_validate_pypsa              # 2022 and 2023
+    python -u -m experiments.phase3_validate_pypsa 2019 2024    # other years
 
-Reads the model results of both years for the soft-cap default and the uncapped variant
+Reads the model results of these years for the soft-cap default and the uncapped variant
 (results/phase3/pypsa/{year}_d10_floor_cost-main_pmax-{cap7d_soft|main}_link-0.99_hourly.csv;
 missing files are skipped) and data/pypsa_inputs/{year}/. Writes
 results/phase3/pypsa_validation.csv (one row per year, variant, test item) and prints the
 table and the G2 verdict per variant. Computes only; runs no model.
 """
+import sys
 from pathlib import Path
 
 import pandas as pd
@@ -26,9 +28,9 @@ def _read(path: Path) -> pd.DataFrame:
     return df
 
 
-def main():
+def main(years):
     rows = []
-    for year in (2022, 2023):
+    for year in years:
         d = ROOT / "data" / "pypsa_inputs" / str(year)
         bal, da, fl = _read(d / "balance.csv"), _read(d / "da_prices_observed.csv"), _read(d / "flows_observed.csv")
         for v in VARIANTS:
@@ -49,9 +51,12 @@ def main():
         fails = table[table["pass"] == False]  # noqa: E712
         print("\nfailed tests:\n" + (fails[["variant", "year", "item", "value", "threshold"]].to_string(index=False)
                                      if len(fails) else "none"))
-    print("\nG2 verdict per variant (all tests, both years):", pv.g2_verdict(table).to_dict())
+    print("\nG2 verdict per variant (all tests, all years):", pv.g2_verdict(table).to_dict())
     print(f"saved {out.relative_to(ROOT)}")
 
 
 if __name__ == "__main__":
-    main()
+    years = [int(a) for a in sys.argv[1:]]
+    if len(years) == 0:
+        years = [2022, 2023]
+    main(years)

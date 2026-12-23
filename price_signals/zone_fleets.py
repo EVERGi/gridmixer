@@ -147,6 +147,17 @@ def tranches_for_type(units: pd.DataFrame, fuel: str, min_share: float = MIN_SHA
     return pd.DataFrame(rows)
 
 
+def types_with_plants(zone: str, year: int, types) -> list[str]:
+    """The `types` (ENTSO-E names) with a dated powerplantmatching unit in `zone` that year."""
+    dated = ppm_units(zone, year).dropna(subset=["DateIn"])
+    capacity = dated.groupby("entsoe_type")["Capacity"].sum()
+    out = []
+    for t in types:
+        if capacity.get(t, 0.0) > 0:
+            out.append(t)
+    return out
+
+
 def zone_tranches(zone: str, year: int, types, ppm: pd.DataFrame | None = None) -> pd.DataFrame:
     """Tranche table for the dispatchable `types` (ENTSO-E names) of `zone`:
     id, zone, entsoe_type, fuel, tech, bins, share, mean_year, eta, ef_t_per_mwh_el, vom.

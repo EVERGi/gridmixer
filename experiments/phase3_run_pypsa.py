@@ -11,7 +11,8 @@
 Needs data/pypsa_inputs/{year}/ (scripts/build_pypsa_inputs.py). Writes
 results/phase3/pypsa/{year}_{setting}_hourly.csv (MEF, response by zone and fuel, prices,
 flows, CO2, curtailment, slack) and ..._dispatch.parquet (base MW per generator), and
-prints a short summary with first plausibility numbers (formal validation = WP5).
+prints a short summary with first plausibility numbers (formal validation = WP5), then the
+warnings of the inputs, also saved as {year}_data_notes.csv next to the results.
 """
 import argparse
 import time
@@ -20,6 +21,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from price_signals import data_notes
 from price_signals import pypsa_model as pm
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -123,7 +125,7 @@ def main():
                         forecast=(True if a.forecast == "all" else a.forecast) or False, anchor=a.anchor,
                         anchor_source=a.anchor_source)
         chunks.append(r)
-        print(f"  month {i}/12 solved ({time.time() - t0:.0f} s)", flush=True)
+        print(f"  month {i}/{len(months)} solved ({time.time() - t0:.0f} s)", flush=True)
     res = pm.PypsaResult(a.year, chunks[0].settings, pd.concat([c.hourly for c in chunks]),
                          pd.concat([c.dispatch for c in chunks]))
     tag = pm.variant_tag(res.settings)
@@ -132,6 +134,14 @@ def main():
     res.dispatch.to_parquet(OUT / f"{a.year}_{tag}_dispatch.parquet")
     print(f"saved results/phase3/pypsa/{a.year}_{tag}_hourly.csv (+ _dispatch.parquet)")
     summary(res)
+    notes_file = pm.INPUTS / str(a.year) / "data_notes.csv"
+    if notes_file.exists():
+        notes = pd.read_csv(notes_file)
+        notes.to_csv(OUT / f"{a.year}_data_notes.csv", index=False)
+        print()
+        data_notes.show(notes)
+    else:
+        print(f"\nno {notes_file.name} with these inputs: rebuild them to see which data are substitutes")
     print(f"\ndone in {time.time() - t0:.0f} s")
 
 
